@@ -846,12 +846,15 @@ struct FreeSlots
 {
 	const ThingTemplate *thing;
 	UnsignedInt free;
+	ObjectID factory;		///< only this one's queue, or every factory's when INVALID_ID
 };
 
 /// the room left in the queues of the factories that can take `thing` now
 static void countFreeSlots( Object *obj, void *userData )
 {
 	FreeSlots *slots = (FreeSlots *)userData;
+	if( slots->factory != INVALID_ID && obj->getID() != slots->factory )
+		return;
 	if( !isWorkingFactory( obj ) )
 		return;
 	const CommandSet *set = TheControlBar->findCommandSet( obj->getCommandSetString() );
@@ -881,10 +884,10 @@ static void countFreeSlots( Object *obj, void *userData )
 	* ctrl ask for, cut to what the bank pays for and the queues hold, so a ctrl+shift click does not
 	* send a hundred orders the logic would refuse.  The logic picks the factory for each. */
 //-------------------------------------------------------------------------------------------------
-Int GroupPanel_queueUnit( const ThingTemplate *thing, Int squad )
+Int GroupPanel_queueUnit( const ThingTemplate *thing, Int squad, ObjectID factory )
 {
 	Player *player = ThePlayerList->getLocalPlayer();
-	FreeSlots slots = { thing, 0 };
+	FreeSlots slots = { thing, 0, factory };
 	player->iterateObjects( countFreeSlots, &slots );
 
 	Int wanted = min( getBuildBatchCount(), (Int)slots.free );
@@ -899,6 +902,8 @@ Int GroupPanel_queueUnit( const ThingTemplate *thing, Int squad )
 		GameMessage *msg = TheMessageStream->appendMessage( GameMessage::MSG_QUEUE_UNIT_FOR_GROUP );
 		msg->appendIntegerArgument( thing->getTemplateID() );
 		msg->appendIntegerArgument( intoSquad );
+		if( factory != INVALID_ID )
+			msg->appendObjectIDArgument( factory );
 	}
 	return max( wanted, 0 );
 }

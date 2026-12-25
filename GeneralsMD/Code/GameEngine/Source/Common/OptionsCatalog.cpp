@@ -67,6 +67,7 @@ OPTION_BOOL_ACCESSORS( m_snapBuildToNeighbour )
 OPTION_BOOL_ACCESSORS( m_nudgeBuildPlacement )
 OPTION_BOOL_ACCESSORS( m_zoomToCursor )
 OPTION_INT_ACCESSORS( m_zoomSpeed )
+OPTION_INT_ACCESSORS( m_touchDragSpeed )
 OPTION_INT_ACCESSORS( m_announcerVolume )	// ModeAnnouncer reads it as each line starts
 OPTION_BOOL_ACCESSORS( m_isometricCamera )
 OPTION_BOOL_ACCESSORS( m_cameraShake )
@@ -546,6 +547,14 @@ const OptionDef TheOptionCatalog[] =
 	{ "ZoomSpeed",								OPT_WND( "SliderZoomSpeed" ), "GUI:ZoomSpeed",
 		OPTION_INT, APPLY_LIVE, 25, 300,
 		get_m_zoomSpeed, set_m_zoomSpeed },
+
+    // How far two fingers dragging the map slide the camera, in percent of their own way: 100 keeps the
+    // ground under them, 200 crosses the map twice as fast.  TouchControls' gesture reads it every frame;
+    // only the touch menus' layout carries its slider, so the desktop's Options menu shows no row for it.
+    // Client only.  On Options > Controls.
+    { "TouchDragSpeed",                                             OPT_WND( "SliderTouchDragSpeed" ), "GUI:TouchDragSpeed",
+            OPTION_INT, APPLY_LIVE, 50, 200,
+            get_m_touchDragSpeed, set_m_touchDragSpeed },
 
 	// The battlefield from far off down a narrow cone, so a unit is the same size wherever it
 	// stands on the screen.  The heading stays the player's.  On Options > Controls.

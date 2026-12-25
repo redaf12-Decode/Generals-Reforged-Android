@@ -947,10 +947,6 @@ public:
 	/// presses a shortcut cell as its own click (the touch HUD's fan)
 	void firePowerCell( GameWindow *cell );
 
-/// the builder whose bar offers `thing` now: the stand-in first, then the local player's own (the
-/// touch HUD's İNŞA places a structure with nobody selected)
-Object *Sidebar_builderFor( const ThingTemplate *thing );
-
 	/** Where a tray key lands: a slot index, or one of these two.  resolveTrayPress is the whole
 		decision and touches no window, so the tests can hold every row of it; the press and the peek
 		calls gather what is on the tray and ask it. */
@@ -1810,6 +1806,10 @@ void ControlBar_standPowerOnEnd( GameWindow *power );
 
 /** Key Grid's shelf keys back in the scheme's own art (ControlBarKeyGrid.cpp); restoreClassicWindows. */
 void ControlBar_restoreKeyGridKeys( void );
+
+/// the builder whose bar offers `thing` now: the stand-in first, then the local player's own (the
+/// touch HUD's İNŞA places a structure with nobody selected)
+Object *Sidebar_builderFor( const ThingTemplate *thing );
 
 /** The vertical power rail's state (W3DPowerDrawV). */
 enum PowerRailState
