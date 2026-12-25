@@ -360,6 +360,13 @@ public:
 	Real m_cameraHeight;
 	Real m_maxCameraHeight;
 	Real m_minCameraHeight;
+	/// -cameraZoomOut (the launcher's camera cap): percent of the game's own furthest wheel zoom,
+	/// 0 for the game's own.  A view setting, so it is a command-line switch and never a
+	/// GameData.ini or Options.ini key: every machine in a network game reads the same map.
+	Real m_cameraZoomOutPercent;
+	/// -cameraZoomIn: percent of the game's own closest wheel zoom, where 200 lets the wheel twice
+	/// as close and 50 half as close; 0 for the game's own.
+	Real m_cameraZoomInPercent;
 	Real m_terrainHeightAtEdgeOfMap;
 	Real m_unitDamagedThresh;
 	Real m_unitReallyDamagedThresh;

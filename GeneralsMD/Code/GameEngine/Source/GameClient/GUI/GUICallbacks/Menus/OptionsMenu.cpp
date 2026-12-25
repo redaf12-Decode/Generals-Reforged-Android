@@ -932,7 +932,9 @@ Int OptionPreferences::getParticleCap(void)
 	 you can see at once, so a local Options.ini key would hand one player a permanent advantage over
 	 everyone else in the game - and unlike GameData.ini, Options.ini is not covered by the file
 	 mismatch check that refuses to start a LAN game between machines whose data differs.  The
-	 ceiling is fixed for everyone at ZOOM_OUT_LIMIT_FACTOR times the GameData.ini value. */
+	 ceiling is fixed for everyone at VIEW_ZOOM_OUT_LIMIT_FACTOR times the GameData.ini value; only
+	 the launcher's own -cameraZoomOut may scale it, and that is a per-machine view switch a
+	 multiplayer session does not read (CommandLine.cpp). */
 
 /* The fourteen getters that used to sit here - EdgeScrollInWindowedMode through BloomThreshold -
 	 were fourteen copies of the same six lines, and the copy is what made adding a setting cost ten

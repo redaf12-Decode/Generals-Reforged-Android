@@ -578,6 +578,51 @@ Int parseYRes(char *args[], int num)
 	return 1;
 }
 
+/* The launcher's camera caps: -cameraZoomOut <percent> and -cameraZoomIn <percent> of the game's own
+     wheel limits (View's VIEW_ZOOM_OUT_LIMIT_FACTOR over the map's own maximum height, and
+     VIEW_CLOSEST_ZOOM_FACTOR over GameData.ini's MinCameraHeight).  How far the wheel reaches is a view
+     setting, so these are switches and not Options.ini keys - every machine in a network game reads
+     the same map.  25..400 keeps one mistyped value from putting the camera in orbit or against the
+     ground; 0, or no switch at all, keeps the game's own limits. */
+static Real readCameraZoomPercent( const char *text, const char *option )
+{
+        if (text == NULL)
+                return 0.0f;
+        const Real percent = (Real)atof( text );
+        if (percent <= 0.0f)
+        {
+                DEBUG_LOG(("Command-line: %s %s is not a percentage; the game's own camera limits hold\n", option, text));
+                return 0.0f;
+        }
+        if (percent < 25.0f || percent > 400.0f)
+        {
+                const Real clamped = percent < 25.0f ? 25.0f : 400.0f;
+                DEBUG_LOG(("Command-line: %s %s is outside 25..400; using %.0f\n", option, text, clamped));
+                return clamped;
+        }
+        return percent;
+}
+
+Int parseCameraZoomOut(char *args[], int num)
+{
+        if (TheWritableGlobalData && num > 1)
+        {
+                TheWritableGlobalData->m_cameraZoomOutPercent = readCameraZoomPercent( args[1], "-cameraZoomOut" );
+                return 2;
+        }
+        return 1;
+}
+
+Int parseCameraZoomIn(char *args[], int num)
+{
+        if (TheWritableGlobalData && num > 1)
+        {
+                TheWritableGlobalData->m_cameraZoomInPercent = readCameraZoomPercent( args[1], "-cameraZoomIn" );
+                return 2;
+        }
+        return 1;
+}
+
 /* The five synthetic link conditions below used to be debug-build-only, and this fork only ever
 	 ships Release, so the switch they drive did not exist in any build anyone could run.  They are
 	 the cheapest way to reproduce a lossy or slow link without a second machine on a bad line. */
@@ -3385,6 +3430,8 @@ static CommandLineParam params[] =
 	{ "-borderless", parseBorderless },
 	{ "-xres", parseXRes },
 	{ "-yres", parseYRes },
+	{ "-cameraZoomOut", parseCameraZoomOut },
+	{ "-cameraZoomIn", parseCameraZoomIn },
 	{ "-fullscreen", parseNoWin },
 	{ "-fullVersion", parseFullVersion },
 	{	"-particleEdit", parseParticleEdit },

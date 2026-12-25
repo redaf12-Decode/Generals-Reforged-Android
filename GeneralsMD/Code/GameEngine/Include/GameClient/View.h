@@ -56,6 +56,38 @@ struct RememberedStructure;
 enum FilterModes : Int;			// CommandXlat.h; named in the virtuals below before any definition is seen
 enum FilterTypes : Int;
 
+// The wheel's reach, as multiples of the map's own numbers: it may go this far past the map's maximum
+// camera height, and this far under GameData.ini's MinCameraHeight towards the ground.  Both were the
+// only limits the game had; the launcher's -cameraZoomOut/-cameraZoomIn scale them, and these are what
+// "100%" means there and what an absent switch keeps.  The 1.25 is the closest floor the owner settled
+// on after a 2026-11-22 look at six stills (MinCameraHeight 120 becomes 150); it was 0.75, a floor of 90.
+#define VIEW_ZOOM_OUT_LIMIT_FACTOR (2.9f)
+#define VIEW_CLOSEST_ZOOM_FACTOR (1.25f)
+
+/** A manual zoom ceiling after the launcher's cap: {@code gameLimit} - what that input could reach
+ * before the cap existed - scaled by the percentage, but never under {@code mapFraming}, the height the
+ * map opens at.  A cap tighter than its author's framing would cut into the view the map was built
+ * around, and 0 (no switch) keeps the game's own. */
+inline Real View_zoomCeilingFor( Real gameLimit, Real mapFraming, Real percent )
+{
+	if( percent <= 0.0f )
+		return gameLimit;
+	const Real scaled = gameLimit * percent / 100.0f;
+	return scaled > mapFraming ? scaled : mapFraming;
+}
+
+/** The closest above ground the wheel may reach: GameData.ini's MinCameraHeight times 1.25, divided by
+ * the launcher's -cameraZoomIn percentage - 200 is twice as close, 50 half as close - and 0 keeps the
+ * game's own.  A divisor because the player's question is how close they may get, and a larger
+ * number there should mean closer, not further. */
+inline Real View_zoomInLimitFor( Real minCameraHeight, Real percent )
+{
+	const Real gameLimit = minCameraHeight * VIEW_CLOSEST_ZOOM_FACTOR;
+	if( percent <= 0.0f )
+		return gameLimit;
+	return gameLimit * 100.0f / percent;
+}
+
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -215,6 +247,14 @@ public:
 	/// the zoom range the user's own pinch may reach; see View.cpp's ZOOM_STEP_HEIGHT
 	virtual Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; }
 	virtual Real getMinHeightAboveGround() const { return m_minHeightAboveGround; }
+	/// The furthest above ground this match's wheel may reach, after the launcher's camera cap;
+	/// the map's own framing can raise it, never the cap lower.
+	virtual Real getZoomOutLimit( void ) const { return View_zoomCeilingFor( m_maxHeightAboveGround * VIEW_ZOOM_OUT_LIMIT_FACTOR, m_maxHeightAboveGround, m_zoomOutPercent ); }
+	/// The furthest the touch pinch may reach, under the same cap.  Its own ceiling is the map's, not
+	/// the wheel's 2.9 times it, so the phone keeps the reach it had before the cap existed.
+	virtual Real getTouchZoomOutLimit( void ) const { return View_zoomCeilingFor( m_maxHeightAboveGround, m_maxHeightAboveGround, m_zoomOutPercent ); }
+	virtual Real getZoomOutPercent( void ) const { return m_zoomOutPercent; }	///< the launcher's -cameraZoomOut; 0 is the game's own
+	virtual Real getZoomInPercent( void ) const { return m_zoomInPercent; }		///< the launcher's -cameraZoomIn; 0 is the game's own
 	virtual void setHeightAboveGround(Real z) { m_heightAboveGround = z; }
 	virtual void zoomIn( Real steps = 1.0f );														///< Zoom in, closer to the ground, limit to min
 	virtual void zoomOut( Real steps = 1.0f );													///< Zoom out, farther away from the ground, limit to max
@@ -343,6 +383,8 @@ protected:
 
 	Real m_maxHeightAboveGround;
 	Real m_minHeightAboveGround;
+	Real m_zoomOutPercent;		///< the launcher's -cameraZoomOut percentage of the game's own furthest zoom; 0 is the game's own
+	Real m_zoomInPercent;		///< the launcher's -cameraZoomIn percentage of the game's own closest zoom; 0 is the game's own
 	Real m_zoom;																								///< Current zoom value
 	Real m_heightAboveGround;																		///< User's desired height above ground
 	Bool m_zoomLimited;																					///< Camera restricted in zoom height

@@ -181,7 +181,9 @@ def check_localization() -> None:
     brand = {"app_name", "setup_title", "compat_check_vulkan", "compat_label_vulkan",
              "compat_check_gles", "compat_label_gles", "compat_detail_android_ok",
              "compat_value_gb", "language_arabic", "graphics_backend_vulkan",
-             "graphics_backend_gles"}
+             "graphics_backend_gles",
+             # A number and its per-cent sign, nothing else: the row's words are its own strings.
+             "graphics_camera_percent"}
     for name in sorted(set(base) & set(arabic)):
         if not arabic[name].strip():
             fail(f"Arabic string {name} is empty")

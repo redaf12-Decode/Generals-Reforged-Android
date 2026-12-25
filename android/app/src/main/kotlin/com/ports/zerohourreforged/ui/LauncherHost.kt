@@ -35,6 +35,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.AppStorage
 import com.ports.zerohourreforged.BuildConfig
+import com.ports.zerohourreforged.CameraLimits
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GameOptionsFile
 import com.ports.zerohourreforged.GraphicsBackendValue
@@ -141,6 +142,10 @@ class LauncherHost(
 
     /** The saved render size: [DisplayResolution.AUTO] or a mode's key. */
     private var graphicsResolution by mutableStateOf(GraphicsSettings.resolution(activity))
+
+    /** The camera's zoom caps, as percentages of the game's own range ([CameraLimits]). */
+    private var graphicsCameraZoomOut by mutableStateOf(GraphicsSettings.cameraZoomOut(activity))
+    private var graphicsCameraZoomIn by mutableStateOf(GraphicsSettings.cameraZoomIn(activity))
     private var graphicsResults by mutableStateOf(readGraphicsResults(activity))
 
     /** The backend whose test is in flight, or null.  Set here so the row says "testing" at once. */
@@ -299,6 +304,8 @@ class LauncherHost(
                     onTouchDebugChange = callbacks::onTouchDebugChange,
                     graphicsBackend = graphicsBackend,
                     graphicsResolution = graphicsResolution,
+                    graphicsCameraZoomOut = graphicsCameraZoomOut,
+                    graphicsCameraZoomIn = graphicsCameraZoomIn,
                     graphicsResults = graphicsResults,
                     graphicsTesting = graphicsTesting,
                     online = onlineState,
@@ -315,6 +322,8 @@ class LauncherHost(
                     onUpdateDismiss = updates::dismiss,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
                     onGraphicsResolutionChange = ::onGraphicsResolutionChange,
+                    onCameraZoomOutChange = ::onCameraZoomOutChange,
+                    onCameraZoomInChange = ::onCameraZoomInChange,
                     onTestGraphics = ::onTestGraphics,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
@@ -464,6 +473,22 @@ class LauncherHost(
         graphicsResolution = resolution
     }
 
+    /**
+     * The camera rows: stored for the next start, like the render size, because the engine reads both
+     * before it creates its view.  No Activity callback and no restart are needed for the same reason.
+     */
+    private fun onCameraZoomOutChange(value: Int) {
+        val percent = CameraLimits.normaliseZoomOut(value)
+        GraphicsSettings.setCameraZoomOut(activity, percent)
+        graphicsCameraZoomOut = percent
+    }
+
+    private fun onCameraZoomInChange(value: Int) {
+        val percent = CameraLimits.normaliseZoomIn(value)
+        GraphicsSettings.setCameraZoomIn(activity, percent)
+        graphicsCameraZoomIn = percent
+    }
+
     private fun onTestGraphics(value: String) {
         if (graphicsTesting != null) {
             return
@@ -490,6 +515,8 @@ class LauncherHost(
     fun refreshGraphics() {
         graphicsBackend = GraphicsSettings.backend(activity)
         graphicsResolution = GraphicsSettings.resolution(activity)
+        graphicsCameraZoomOut = GraphicsSettings.cameraZoomOut(activity)
+        graphicsCameraZoomIn = GraphicsSettings.cameraZoomIn(activity)
         graphicsResults = readGraphicsResults(activity)
     }
 

@@ -459,12 +459,18 @@ public class NativeActivity extends GeneralsSdlActivity {
         // The render size travels as the engine's own -xres/-yres.  Read here, before SDL_main
         // creates the window and the device, so the session cannot change size while it runs.
         String resolution = GraphicsSettings.resolution(this);
-        String[] arguments = LaunchArguments.forEngine(extra, rootPath, generalsPath, resolution);
+        // The camera's reach, on the same footing: read here, before the view exists, and passed as the
+        // engine's -cameraZoomOut/-cameraZoomIn only when the player moved a row off the game's own 100%.
+        int cameraZoomOut = GraphicsSettings.cameraZoomOut(this);
+        int cameraZoomIn = GraphicsSettings.cameraZoomIn(this);
+        String[] arguments = LaunchArguments.forEngine(extra, rootPath, generalsPath, resolution,
+                cameraZoomOut, cameraZoomIn);
         Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
                 + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
                 + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments)
                 + ", -online=" + LaunchArguments.hasOnlineOption(arguments)
-                + ", resolution=" + resolution);
+                + ", resolution=" + resolution
+                + ", camera=" + cameraZoomOut + "%/" + cameraZoomIn + "%");
         // Building SDL's arguments proves only that Java is handing strings over.  It is recorded as
         // its own stage, never as RUNNING: the engine has not been entered yet.
         startupMark(GameRunJournal.SDL_ARGUMENTS_READY, "-root=" + rootPath);
@@ -472,7 +478,8 @@ public class NativeActivity extends GeneralsSdlActivity {
                 + (rootPath == null ? "(missing)" : rootPath)
                 + " -generals=" + (generalsPath == null ? "(none)" : generalsPath)
                 + " online=" + LaunchArguments.hasOnlineOption(arguments)
-                + " resolution=" + resolution);
+                + " resolution=" + resolution
+                + " camera=" + cameraZoomOut + "%/" + cameraZoomIn + "%");
         return arguments;
     }
 

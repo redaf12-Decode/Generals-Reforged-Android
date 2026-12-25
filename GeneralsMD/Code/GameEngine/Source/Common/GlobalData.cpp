@@ -1104,6 +1104,10 @@ GlobalData::GlobalData()
 	m_cameraHeight = 0.0f;
 	m_minCameraHeight = 100.0f;
 	m_maxCameraHeight = 300.0f;
+	// 0 is "the game's own wheel limits" (View's 1.25 x MinCameraHeight in, 2.9 x MaxCameraHeight
+	// out); the launcher's -cameraZoomIn/-cameraZoomOut replace them with a percentage of those.
+	m_cameraZoomOutPercent = 0.0f;
+	m_cameraZoomInPercent = 0.0f;
 	m_terrainHeightAtEdgeOfMap = 0.0f;
 
 	m_unitDamagedThresh = 0.5f;

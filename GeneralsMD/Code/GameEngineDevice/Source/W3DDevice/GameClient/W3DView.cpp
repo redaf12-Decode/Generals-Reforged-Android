@@ -445,12 +445,11 @@ void W3DView::setOrigin( Int x, Int y)
 /** @todo This is inefficient. We should construct the matrix directly using vectors. */
 //-------------------------------------------------------------------------------------------------
 #define MIN_CAPPED_ZOOM (0.5f) //WST 10.19.2002. JSC integrated 5/20/03.
-// how far past the map's default max camera height the player may zoom out by hand.
-// only the manual zoom limit is stretched - the default/scripted views still use
-// m_maxHeightAboveGround, so a map still opens framed the way its author meant it to.
-// 2.9 puts the ceiling at 899 over GameData.ini's MaxCameraHeight of 310; it was 3.2 (992).
-// The wheel keeps EA's 10 unit step (View.cpp).
-#define ZOOM_OUT_LIMIT_FACTOR (2.9f)
+// How far past the map's default max camera height the player may zoom out by hand is View's
+// VIEW_ZOOM_OUT_LIMIT_FACTOR, scaled by the launcher's -cameraZoomOut (getZoomOutLimit).  Only the
+// manual zoom limit is stretched - the default/scripted views still use m_maxHeightAboveGround, so a
+// map still opens framed the way its author meant it to.  The wheel keeps EA's 10 unit step
+// (View.cpp).
 void W3DView::buildCameraTransform( Matrix3D *transform, CameraTransformSource source )
 {
 	Vector3 sourcePos, targetPos;
@@ -2434,7 +2433,7 @@ void W3DView::update(void)
 		if (TheInGameUI->isScrolling())
 		{
 			// if scrolling, only adjust if we're too close or too far
-			if (m_scrollAmount.length() < m_scrollAmountCutoff || (m_currentHeightAboveGround < m_minHeightAboveGround) || (TheGlobalData->m_enforceMaxCameraHeight && m_currentHeightAboveGround > m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR))
+			if (m_scrollAmount.length() < m_scrollAmountCutoff || (m_currentHeightAboveGround < m_minHeightAboveGround) || (TheGlobalData->m_enforceMaxCameraHeight && m_currentHeightAboveGround > getZoomOutLimit()))
 			{
 				Real zoomAdj = (desiredZoom - m_zoom)*cameraAdjustSpeed;
 				if (fabs(zoomAdj) >= 0.0001)	// only do positive
@@ -3332,8 +3331,8 @@ void W3DView::setHeightAboveGround(Real z)
 		if (m_heightAboveGround < m_minHeightAboveGround)
 			m_heightAboveGround = m_minHeightAboveGround;
 
-		if (m_heightAboveGround > m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR)
-			m_heightAboveGround = m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR;
+		if (m_heightAboveGround > getZoomOutLimit())
+			m_heightAboveGround = getZoomOutLimit();
 
 	}  // end if
 
@@ -3402,13 +3401,13 @@ void W3DView::setZoomToDefault( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** As far out as the wheel itself may go: the manual limit stretches the map's own maximum by
-ZOOM_OUT_LIMIT_FACTOR, and this is where a game opens when StartAtMaxZoom is on. */
+/** As far out as the wheel itself may go: getZoomOutLimit is the map's own maximum stretched by
+VIEW_ZOOM_OUT_LIMIT_FACTOR and the launcher's -cameraZoomOut, and this is where a game opens when
+StartAtMaxZoom is on. */
 //-------------------------------------------------------------------------------------------------
 void W3DView::setZoomToMax( void )
 {
-	setZoomToHeight( m_zoomLimited ? m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR
-														 : m_maxHeightAboveGround );
+	setZoomToHeight( m_zoomLimited ? getZoomOutLimit() : m_maxHeightAboveGround );
 }
 
 //-------------------------------------------------------------------------------------------------

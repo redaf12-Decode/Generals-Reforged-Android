@@ -415,7 +415,9 @@ void applyCameraZoom( float distDeltaPx, float focusPxX, float focusPxY )
 
 	Real height = TheTacticalView->getHeightAboveGround() - distDeltaPx * ZOOM_HEIGHT_PER_PIXEL;
 	const Real minHeight = TheTacticalView->getMinHeightAboveGround();
-	const Real maxHeight = TheTacticalView->getMaxHeightAboveGround();
+	// The pinch's own ceiling, scaled by the launcher's camera cap: it was the map's maximum, which is
+	// what this gesture reached before the launcher could move it (getTouchZoomOutLimit).
+	const Real maxHeight = TheTacticalView->getTouchZoomOutLimit();
 	if (height < minHeight)
 		height = minHeight;
 	if (maxHeight > 0.0f && height > maxHeight)

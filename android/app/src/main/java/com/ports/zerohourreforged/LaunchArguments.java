@@ -48,6 +48,14 @@ public final class LaunchArguments {
     public static final String XRES_OPTION = "-xres";
     public static final String YRES_OPTION = "-yres";
 
+    /**
+     * How far the player's own zoom may reach, as percentages of the game's own limits
+     * ({@code CommandLine.cpp}'s {@code -cameraZoomOut}/{@code -cameraZoomIn}).  Only the launcher's
+     * camera rows set them, and 100% - the game's own - is passed as no switch at all.
+     */
+    public static final String CAMERA_ZOOM_OUT_OPTION = "-cameraZoomOut";
+    public static final String CAMERA_ZOOM_IN_OPTION = "-cameraZoomIn";
+
     /** The service the online client dials, as {@code -online host:port} (CommandLine.cpp). */
     public static final String ONLINE_OPTION = "-online";
 
@@ -71,10 +79,24 @@ public final class LaunchArguments {
 
     /**
      * The arguments for the native entry point: the developer's extras, then the selected folders,
-     * then the chosen render size.
+     * then the chosen render size, then the camera's zoom caps.
      */
     public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath,
             String resolution) {
+        return forEngine(extraArguments, installRootPath, generalsPath, resolution,
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT);
+    }
+
+    /**
+     * {@link #forEngine(String, String, String, String)} with the launcher's camera rows.
+     *
+     * <p>{@code -cameraZoomOut <percent> -cameraZoomIn <percent>} scale the game's own zoom limits;
+     * 100% is those limits and is left out, so a player who never opens the rows starts exactly the
+     * command line they started before these existed.  A developer's {@code args} extra that already
+     * names either switch wins, as it does for {@code -root}.
+     */
+    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath,
+            String resolution, int cameraZoomOut, int cameraZoomIn) {
         List<String> arguments = new ArrayList<>();
         if (extraArguments != null) {
             String trimmed = extraArguments.trim();
@@ -105,6 +127,19 @@ public final class LaunchArguments {
             arguments.add(automatic ? DisplayResolution.AUTO : Integer.toString(width));
             arguments.add(YRES_OPTION);
             arguments.add(automatic ? DisplayResolution.AUTO : Integer.toString(height));
+        }
+        // The camera's reach follows the size: both are read by the engine before it creates its view,
+        // and both are view settings a running session cannot change.  Left out at 100%, which is the
+        // game's own range, so the default command line is unchanged.
+        final int zoomOut = CameraLimits.normaliseZoomOut(cameraZoomOut);
+        if (!CameraLimits.isDefault(zoomOut) && !containsOption(arguments, CAMERA_ZOOM_OUT_OPTION)) {
+            arguments.add(CAMERA_ZOOM_OUT_OPTION);
+            arguments.add(Integer.toString(zoomOut));
+        }
+        final int zoomIn = CameraLimits.normaliseZoomIn(cameraZoomIn);
+        if (!CameraLimits.isDefault(zoomIn) && !containsOption(arguments, CAMERA_ZOOM_IN_OPTION)) {
+            arguments.add(CAMERA_ZOOM_IN_OPTION);
+            arguments.add(Integer.toString(zoomIn));
         }
         return arguments.toArray(new String[0]);
     }

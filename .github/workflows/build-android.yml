@@ -233,6 +233,15 @@ jobs:
           # front-buffer copy the Vulkan frame made every Present for a query no POSIX caller asks.
           bash GeneralsMD/Code/Tests/run_frame_limit_test.sh 2>&1 | tee logs/host/frame-limit-tests.log
 
+      - name: Run the camera limit host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The launcher's two camera rows and the four engine paths a player's own zoom takes: the
+          # rule is one header, but a limit that never reaches setHeightAboveGround is the bug.
+          bash GeneralsMD/Code/Tests/run_camera_limit_test.sh 2>&1 | tee logs/host/camera-limit-tests.log
+
       - name: Run the adaptive parallelism tests
         shell: bash
         run: |

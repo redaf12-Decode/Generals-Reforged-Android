@@ -8,6 +8,8 @@
 | `-dx11post off` | Direct3D 11 picture without its finishing passes |
 | `-win`, `-fullscreen`, `-borderless` | Window mode for this run |
 | `-xres <w>` `-yres <h>` | Resolution for this run |
+| `-cameraZoomOut <p>` | How far the player's own zoom reaches out, as a percentage of the game's own 2.9 x the map's camera height (25 to 400; 100 is the game's) |
+| `-cameraZoomIn <p>` | How close it reaches in, as a percentage of the game's own 1.25 x `MinCameraHeight`; the engine divides by it, so 200 is twice as close (25 to 400; 100 is the game's) |
 | `-msaa [N]` | Multisampling; bare is 4x, a number asks for N from 2 to 16 |
 | `-language english\|turkish\|german\|ukrainian\|russian\|french\|arabic` | Language for this run, overriding Options |
 | `-replay <name>` | Opens a replay from the replay folder, extension optional |
