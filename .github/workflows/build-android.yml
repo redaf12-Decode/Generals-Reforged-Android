@@ -233,6 +233,16 @@ jobs:
           # front-buffer copy the Vulkan frame made every Present for a query no POSIX caller asks.
           bash GeneralsMD/Code/Tests/run_frame_limit_test.sh 2>&1 | tee logs/host/frame-limit-tests.log
 
+      - name: Run the phone option host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The ceilings the frame limit sits in front of, run against the real catalogue: the picture
+          # box's rows on a phone and on a desktop, the clamp every door passes through, and the app's
+          # run held to the profile without -touch.
+          bash GeneralsMD/Code/Tests/run_phone_options_test.sh 2>&1 | tee logs/host/phone-option-tests.log
+
       - name: Run the camera limit host tests
         shell: bash
         run: |

@@ -339,7 +339,8 @@ static const Int *optionEntryOrder( const OptionDef& def, Int *count )
 			*count = (Int)( sizeof( ThePhoneFrameRateLimitEntries ) / sizeof( ThePhoneFrameRateLimitEntries[ 0 ] ) );
 			return ThePhoneFrameRateLimitEntries;
 		}
-		*count = FRAME_RATE_LIMIT_COUNT;
+		// not the whole array: its last row is 30, the phone's, and a desktop's box has no line for it
+		*count = FRAME_RATE_LIMIT_COUNT - 1;
 		return TheFrameRateLimitEntries;
 	}
 	if( strcmp( def.iniKey, "Smoke" ) == 0 )
@@ -870,7 +871,9 @@ const OptionDef TheOptionCatalog[] =
 	// #149).  GameEngine::execute waits out the rest of each picture's time after the present; the
 	// logic is paced by its own clock and the cap never goes under the logic's rate.  Off is the
 	// uncapped picture in a match; the shell and its menus hold 60 under Off (#153) and the picked
-	// limit otherwise.
+	// limit otherwise.  The phone's box is 60 and 30 alone - both renderers present at the one rate
+	// Picture_Rate_For gives - so a desktop's box stops before the 30 row (optionEntryCount) and a
+	// file that says 30 reads as 60 there (clampOptionValue).
 	{ "FrameRateLimit",						OPT_WND( "ComboBoxFrameRateLimit" ), "GUI:FrameRateLimit",
 		OPTION_ENUM, APPLY_LIVE, 0, FRAME_RATE_LIMIT_COUNT - 1,
 		get_m_frameRateLimit, set_m_frameRateLimit },
@@ -1588,6 +1591,18 @@ Int clampOptionValue( const OptionDef& def, Int value )
 	if( value >= FRAME_RATE_LIMIT_30 && !phoneOptionsThisRun()
 			&& strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
 		return FRAME_RATE_LIMIT_60;
+	// One row's ceiling, here as well as in forcePhoneOptions: this is the boundary the menu's controls,
+	// an old Options.ini, a preset and a hand-typed value all cross, so a phone shows and stores what it
+	// can draw rather than a value it would silently lose at the next start
+	if( phoneOptionsThisRun() )
+	{
+		if( strcmp( def.iniKey, "ShadowQuality" ) == 0 && value > (Int)PHONE_MAX_SHADOW_QUALITY )
+			return PHONE_MAX_SHADOW_QUALITY;
+		// 0 is the card's own choice, which a recent one makes 16x
+		if( strcmp( def.iniKey, "Anisotropy" ) == 0
+				&& ( value <= 0 || value > (Int)PHONE_MAX_ANISOTROPY ) )
+			return PHONE_MAX_ANISOTROPY;
+	}
 	// 1 was the Red Alert style sidebar, gone on 2026-12-12: its player opens on the Reforged bar
 	if( value == HUD_LAYOUT_REMOVED_SIDEBAR && strcmp( def.iniKey, "HudLayout" ) == 0 )
 		return HUD_LAYOUT_CLASSIC;
@@ -1921,21 +1936,17 @@ Bool optionHiddenOnPhone( const OptionDef& def )
 	return FALSE;
 }
 
-void forcePhoneOptions( void )
+void forcePhoneOptionsFor( Bool phone )
 {
-	if( TheWritableGlobalData == NULL )
+	if( TheWritableGlobalData == NULL || !phone )
 		return;
 
 	GlobalData *data = TheWritableGlobalData;
 
-	// The picture cap holds wherever the phone's settings do, -touch or not: the app's options offer
-	// the phone's two rows (optionEntryOrder), and a stored 240 from a desktop file must not survive
-	// the box that no longer has the row.  The rest below is the twin thumbs' run alone.
-	if( phoneOptionsThisRun() && data->m_frameRateLimit != FRAME_RATE_LIMIT_30 )
+	// The app runs an Android build without -touch, so the whole policy answers to `phone` and not to
+	// the twin thumbs: a phone with the touch controls off still draws no shadow map or 16x filter.
+	if( data->m_frameRateLimit != FRAME_RATE_LIMIT_30 )
 		data->m_frameRateLimit = FRAME_RATE_LIMIT_60;
-
-	if( !data->m_touchControls )
-		return;
 
 	for( Int i = 0; i < (Int)( sizeof( ThePhoneOptionRows ) / sizeof( ThePhoneOptionRows[ 0 ] ) ); ++i )
 	{
@@ -1960,6 +1971,11 @@ void forcePhoneOptions( void )
 		data->m_gpuParticleCapacity = PHONE_GPU_PARTICLE_CAPACITY;
 	if( data->m_gpuParticleCapacityOverride > PHONE_GPU_PARTICLE_CAPACITY )
 		data->m_gpuParticleCapacityOverride = PHONE_GPU_PARTICLE_CAPACITY;
+}
+
+void forcePhoneOptions( void )
+{
+	forcePhoneOptionsFor( phoneOptionsThisRun() );
 }
 
 Int phoneGraphicsQualityValue( const GraphicsQualityRow &row, Int value )

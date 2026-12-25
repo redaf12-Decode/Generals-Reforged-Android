@@ -77,20 +77,34 @@
 | `phoneBuildIsAPhone()` | `TRUE` حين يُبنى المحرك بـ `ZH_PLATFORM_ANDROID` |
 | `phoneOptionsThisRun()` | `phoneOptionsOn( phoneBuildIsAPhone(), TheGlobalData->m_touchControls )` |
 
-ويُقرأ في ثلاثة مواضع فقط، كلها عن صف الحد:
+ويُقرأ في كل موضع يقود إلى صف الخيارات:
 
-1. `optionEntryOrder` → صندوق الهاتف = 60 و 30.
-2. `clampOptionValue` → قيمة 30 محفوظة على الهاتف لا تُصبح 60 على سطح المكتب.
-3. `forcePhoneOptions` → سقف 60 يُطبَّق على كل هاتف، أي مع `-touch` أو بدونه، قبل السطر
-   `if( !data->m_touchControls ) return;` الذي يُبقي بقية سقوف الهاتف (الجزيئات، الظلال، التصفية،
-   الصفوف المطفأة) لمسار `-touch` كما كانت. سبب هذا الحدّ: تشغيل الملف الشخصي الكامل على التطبيق
-   يفرض HudLayout و WaterStyle الكلاسيكيين أيضاً، وهو تغيير مرئي لم يُقس على جهاز بعد؛ إن أردناه فالسطر
-   واحد: `if( !phoneOptionsThisRun() ) return;`.
+1. `optionEntryOrder` → صندوق الهاتف = 60 و 30 وحدهما.
+2. `optionEntryCount` → صندوق سطح المكتب = سبعة صفوف (Off, 240, 180, 165, 144, 120, 60): صف 30 ليس
+   صفاً فيه، فقيمته المدخلة تُقرأ Off (`optionValueForEntry`) لا صفاً فارغاً.
+3. `clampOptionValue` → كل باب يصل إلى قيمة يمرّ من هنا: صناديق القائمة، ملف Options.ini قديم،
+   إعداد جاهز، قيمة منزوعة. على الهاتف تصبح 30 كما هي، والظل فوق Medium يصير Medium، والتصفية الخلافية
+   فوق 4x — أو 0 أي «اختيار البطاقة» الذي يبلغ 16x — تصير 4x. على سطح المكتب تصير 30 ستّين، وإلا فالقيمة
+   كما هي.
+4. `forcePhoneOptions` = `forcePhoneOptionsFor( phoneOptionsThisRun() )` → الملف الشخصي كاملاً، بلا
+   استثناء `-touch`: سقف 60 (و30 لا يُلمس)، الجزيئات 1,500 وحلقة 128Ki، التصفية 4x، خريطة الظل Medium،
+   الوميض الحراري وRay Traced shadows مطفأان، والصفوف المخفيّة (AO، SunShafts، MSAA، Bloom، WaterStyle،
+   HudLayout، …) مثبّتة على الإطفاء في الذاكرة كما تُعرض مطفأة في الصفحة.
 
-**التحقق** (`Tests/run_frame_limit_test.sh`، القسم `the app is a phone without -touch`): يُترجم ملف
-اختبار صغير مرتين، مرة بلا `ZH_PLATFORM_ANDROID` ومرة به، على ترويسة `OptionsCatalog.h` الحقيقية،
-ويتحقق من جدول الحقيقة كاملاً: `phoneBuildIsAPhone()` يعطي 0 ثم 1، و`phoneOptionsOn` يعطي
-(0,0)=0، (0,1)=1، (1,0)=1، (1,1)=1. مع فحص مصدري لثلاثة مواضع القراءة. ويعمل على المضيف بلا NDK.
+**ماذا يتغيّر على الجهاز فعلاً** (من قيم `GlobalData` الافتراضية، لا قياساً): التثبيت الجديد لا يتغيّر
+منظره؛ الافتراضيات داخلها أصلاً — الظل `m_shadowQuality = 1` = Medium، و`m_msaaLevel = 0`،
+و`m_waterStyle = 0` = Classic (الحديث خيار صريح)، و`m_rtShadows = FALSE`، وحدّ الجزيئات `0`. الذي
+يتغيّر ثلاثة: التصفية من «ما تمنحه البطاقة» (16x على حديثة) إلى 4x، وحلقة الجزيئات من 1Mi إلى 128Ki،
+والوميض الحراري من تشغيل إلى إطفاء. وعلى هاتف وصلته Options.ini من سطح مكتب يصير الملف يُقرأ ويُحفظ
+بصفوف الهاتف بدل أن يبقى كما هو ويُخالف الصفحة.
+
+**التحقق**: `Tests/run_phone_options_test.sh` يُترجم `Common/OptionsCatalog.cpp` و`Common/GlobalData.cpp`
+الحقيقيين (بلا تعديل) في ثنائي مضيف ويقودها: أحجام الصندوقين وكل صف على نظيره، ثم `clampOptionValue`
+و`loadOptionsFromPreferences` لملف يقول 3 و16، ثم `forcePhoneOptionsFor` كاملاً مع `-touch` مطفأ
+(مسار التطبيق) وأن لا شيء يتحرك على مسار سطح المكتب. و`Tests/run_frame_limit_test.sh` يبقى فحصه
+المصدري لمواضع القراءة، و`test_picture_rate.cpp` يغطي القاعدة التي يُقدّم بها المساران. لا شيء هنا
+مقيس على جهاز: لا GPU في هذا المضيف، وصفحة الخيارات نفسها (`OptionsMenu.cpp`) تحتاج الصدفة كلها لتُترجم،
+فجانبها هو `clampOptionValue` وثلاثة فحوص مصدرية.
 
 ---
 

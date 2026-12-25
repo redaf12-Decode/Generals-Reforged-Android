@@ -135,8 +135,14 @@ want "$ENGINE/OptionsCatalog.cpp" 'if( phoneOptionsThisRun() )' \
         "the picture box is the phone's two rows wherever the phone's settings hold"
 want "$ENGINE/OptionsCatalog.cpp" 'data->m_frameRateLimit != FRAME_RATE_LIMIT_30' \
         "the 60 cap holds on a phone, and only 30 may replace it"
-want "$ENGINE/OptionsCatalog.cpp" 'if( !data->m_touchControls )' \
-        "the rest of the phone's ceilings stay the twin thumbs' run"
+want "$ENGINE/OptionsCatalog.cpp" 'if( TheWritableGlobalData == NULL || !phone )' \
+        "the whole phone profile answers to the run, not to the twin thumbs"
+want "$ENGINE/OptionsCatalog.cpp" 'forcePhoneOptionsFor( phoneOptionsThisRun() );' \
+        "and forcePhoneOptions is that call with the run's answer"
+want "$ENGINE/GlobalData.cpp" 'forcePhoneOptions();' \
+        "the profile is applied while Options.ini is parsed, before the command line"
+want "$ENGINE/GameLOD.cpp" 'forcePhoneOptions();' \
+        "and again after the preset and the command line"
 
 if [ "$fail" != 0 ]; then
         echo "frame limit checks failed" >&2

@@ -13046,9 +13046,13 @@ TEST(frame_rate_limit_round_trips_through_options_ini)
 	CHECK_EQ( frameRateLimitForLevel( 6 ), 165 );
 	CHECK_EQ( frameRateLimitForLevel( FRAME_RATE_LIMIT_COUNT ), 0 );
 
-	// the box lists them fastest first, and an entry and its level map back onto each other
+	// the box lists them fastest first, and an entry and its level map back onto each other.  A
+	// desktop's box has no 30 row: that one is the phone's, and only the phone's box offers it
+	CHECK_EQ( optionEntryCount( *def ), FRAME_RATE_LIMIT_COUNT - 1 );
+	CHECK_EQ( optionEntryCount( *def ), 7 );
+	CHECK_EQ( optionValueForEntry( *def, FRAME_RATE_LIMIT_COUNT - 1 ), 0 );
 	Int previous = 1000000;
-	for( Int entry = 1; entry < FRAME_RATE_LIMIT_COUNT; ++entry )
+	for( Int entry = 1; entry < optionEntryCount( *def ); ++entry )
 	{
 		const Int level = optionValueForEntry( *def, entry );
 		CHECK_EQ( optionEntryForValue( *def, level ), entry );
@@ -13057,6 +13061,7 @@ TEST(frame_rate_limit_round_trips_through_options_ini)
 	}
 	CHECK_EQ( optionValueForEntry( *def, 0 ), 0 );
 	CHECK_EQ( frameRateLimitForLevel( optionValueForEntry( *def, 2 ) ), 180 );
+	CHECK_EQ( frameRateLimitForLevel( optionValueForEntry( *def, optionEntryCount( *def ) - 1 ) ), 60 );
 	// every other enum row keeps entry = value - lo
 	const OptionDef *health = findOptionDef( "HealthBars" );
 	CHECK_EQ( optionValueForEntry( *health, 2 ), health->lo + 2 );
@@ -13132,7 +13137,8 @@ TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
 	data->m_shadowQuality = 2;
 	data->m_maxParticleCount = 5000;
 	data->m_frameRateLimit = 1;
-	CHECK_EQ( optionValueForEntry( *rate, 7 ), (Int)FRAME_RATE_LIMIT_30 );
+	CHECK_EQ( optionEntryCount( *rate ), 7 );
+	CHECK_EQ( optionValueForEntry( *rate, 7 ), 0 );
 	forcePhoneOptions();
 	CHECK_EQ( ao->get(), 1 );
 	CHECK_EQ( data->m_shadowQuality, 2 );
@@ -13141,6 +13147,8 @@ TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
 
 	// flag on: the box is 60 then 30, and the ceilings hold
 	data->m_touchControls = TRUE;
+	CHECK_EQ( optionEntryCount( *rate ), 2 );
+	CHECK_EQ( frameRateLimitForLevel( optionValueForEntry( *rate, optionEntryCount( *rate ) - 1 ) ), 30 );
 	CHECK_EQ( optionValueForEntry( *rate, 0 ), (Int)FRAME_RATE_LIMIT_60 );
 	CHECK_EQ( optionValueForEntry( *rate, 1 ), (Int)FRAME_RATE_LIMIT_30 );
 	CHECK_EQ( optionValueForEntry( *rate, 2 ), 0 );
@@ -13156,6 +13164,105 @@ TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
 	data->m_frameRateLimit = FRAME_RATE_LIMIT_30;
 	forcePhoneOptions();
 	CHECK_EQ( data->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_30 );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/** The ceilings are the run's, not the twin thumbs': the app is an Android build and never passes
+        -touch (LaunchArguments), so keying them on m_touchControls left the phone drawing 16x and a High
+        shadow map while its own options page showed the phone's boxes. */
+TEST(a_phone_holds_its_ceilings_without_the_touch_controls)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	GlobalData *data = TheWritableGlobalData;
+	data->m_touchControls = FALSE;
+
+	data->m_shadowQuality = 3;
+	data->m_anisotropyLevel = 16;
+	data->m_maxParticleCount = 5000;
+	data->m_particleCapOverride = 5000;
+	data->m_gpuParticleCapacity = 1 << 20;
+	data->m_gpuParticleCapacityOverride = 1 << 20;
+	data->m_useHeatEffects = TRUE;
+	data->m_frameRateLimit = 1;
+
+	// a desktop's run moves nothing
+	forcePhoneOptionsFor( FALSE );
+	CHECK_EQ( data->m_shadowQuality, 3 );
+	CHECK_EQ( data->m_anisotropyLevel, 16 );
+	CHECK_EQ( data->m_maxParticleCount, 5000 );
+	CHECK_EQ( data->m_particleCapOverride, 5000 );
+	CHECK_EQ( data->m_gpuParticleCapacity, 1 << 20 );
+	CHECK_EQ( data->m_gpuParticleCapacityOverride, 1 << 20 );
+	CHECK( data->m_useHeatEffects );
+	CHECK_EQ( data->m_frameRateLimit, 1 );
+
+	// the app's run, -touch or not
+	forcePhoneOptionsFor( TRUE );
+	CHECK_EQ( data->m_shadowQuality, (Int)PHONE_MAX_SHADOW_QUALITY );
+	CHECK_EQ( data->m_anisotropyLevel, (Int)PHONE_MAX_ANISOTROPY );
+	CHECK_EQ( data->m_maxParticleCount, (Int)PHONE_MAX_PARTICLE_COUNT );
+	CHECK_EQ( data->m_particleCapOverride, (Int)PHONE_MAX_PARTICLE_COUNT );
+	CHECK_EQ( data->m_gpuParticleCapacity, (Int)PHONE_GPU_PARTICLE_CAPACITY );
+	CHECK_EQ( data->m_gpuParticleCapacityOverride, (Int)PHONE_GPU_PARTICLE_CAPACITY );
+	CHECK( !data->m_useHeatEffects );
+	CHECK_EQ( data->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
+
+	// 0 is the card's own choice, which a recent one makes 16x; a phone names 4x instead
+	data->m_anisotropyLevel = 0;
+	forcePhoneOptionsFor( TRUE );
+	CHECK_EQ( data->m_anisotropyLevel, (Int)PHONE_MAX_ANISOTROPY );
+	data->m_anisotropyLevel = 2;
+	forcePhoneOptionsFor( TRUE );
+	CHECK_EQ( data->m_anisotropyLevel, 2 );
+
+	// and forcePhoneOptions is forcePhoneOptionsFor( phoneOptionsThisRun() )
+	data->m_shadowQuality = 2;
+	forcePhoneOptions();
+	CHECK_EQ( data->m_shadowQuality, 2 );
+	data->m_touchControls = TRUE;
+	forcePhoneOptions();
+	CHECK_EQ( data->m_shadowQuality, (Int)PHONE_MAX_SHADOW_QUALITY );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/** Every door into a row - the menu's boxes, an old Options.ini, a preset, a typed value - comes through
+        clampOptionValue, so the phone's ceiling holds there too, not only in memory after the fact. */
+TEST(the_phone_ceiling_is_clamped_at_every_door)
+{
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	const OptionDef *shadow = findOptionDef( "ShadowQuality" );
+	const OptionDef *aniso = findOptionDef( "Anisotropy" );
+	CHECK( shadow != NULL );
+	CHECK( aniso != NULL );
+
+	// a desktop keeps every value it always had
+	TheWritableGlobalData->m_touchControls = FALSE;
+	CHECK_EQ( clampOptionValue( *shadow, 3 ), 3 );
+	CHECK_EQ( clampOptionValue( *aniso, 16 ), 16 );
+	CHECK_EQ( clampOptionValue( *aniso, 0 ), 0 );
+
+	// the phone's run
+	TheWritableGlobalData->m_touchControls = TRUE;
+	CHECK_EQ( clampOptionValue( *shadow, 3 ), (Int)PHONE_MAX_SHADOW_QUALITY );
+	CHECK_EQ( clampOptionValue( *shadow, 1 ), 1 );
+	CHECK_EQ( clampOptionValue( *shadow, 0 ), 0 );
+	CHECK_EQ( clampOptionValue( *aniso, 16 ), (Int)PHONE_MAX_ANISOTROPY );
+	CHECK_EQ( clampOptionValue( *aniso, 0 ), (Int)PHONE_MAX_ANISOTROPY );
+	CHECK_EQ( clampOptionValue( *aniso, 2 ), 2 );
+
+	// Options.ini is read through that door, so a desktop file cannot open a phone above its ceiling
+	UserPreferences pref;
+	pref[ AsciiString( "ShadowQuality" ) ] = AsciiString( "3" );
+	pref[ AsciiString( "Anisotropy" ) ] = AsciiString( "16" );
+	loadOptionsFromPreferences( pref );
+	CHECK_EQ( TheGlobalData->m_shadowQuality, (Int)PHONE_MAX_SHADOW_QUALITY );
+	CHECK_EQ( TheGlobalData->m_anisotropyLevel, (Int)PHONE_MAX_ANISOTROPY );
 
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;

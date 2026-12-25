@@ -449,8 +449,13 @@ extern Bool phoneOptionsThisRun( void );
 /** A row the phone does not show and Accept does not write. */
 extern Bool optionHiddenOnPhone( const OptionDef& def );
 
-/** The phone's ceilings over TheWritableGlobalData: the picture cap is the phone's wherever it runs, the
-        * rest only under -touch (forcePhoneOptions). */
+/** The phone's ceilings over TheWritableGlobalData: the shadow map, the anisotropy the card would pick,
+      * the particle cap and ring, the shimmer and Ray Traced shadows held off, and the picture capped at
+      * 60.  `phone` is phoneOptionsThisRun() at every call site; the argument exists so a host test can
+      * prove the app's run - an Android build with -touch never passed - is held to them. */
+extern void forcePhoneOptionsFor( Bool phone );
+
+/** forcePhoneOptionsFor( phoneOptionsThisRun() ). */
 extern void forcePhoneOptions( void );
 
 /** A quality slider column's value held to the phone's ceiling (particle cap, shadow quality,

@@ -1239,8 +1239,12 @@ static void fillCatalogWidgets( void )
 			case OPTION_ENUM:
 			{
 				GadgetComboBoxReset( widget );
-				// the entries the box offers: without a shadow level no device here draws
-				const Int shownHi = rayTracedShadowsHidden( def ) ? (Int)SHADOW_QUALITY_HIGH : def.hi;
+				// the entries the box offers: without a shadow level no device here draws, and a phone's
+				// box stops at Medium - High and Ray Traced are a desktop's (PHONE_MAX_SHADOW_QUALITY)
+				Int shownHi = rayTracedShadowsHidden( def ) ? (Int)SHADOW_QUALITY_HIGH : def.hi;
+				if( strcmp( def.iniKey, "ShadowQuality" ) == 0 && phoneOptionsThisRun()
+						&& shownHi > (Int)PHONE_MAX_SHADOW_QUALITY )
+					shownHi = (Int)PHONE_MAX_SHADOW_QUALITY;
 				Int entries = shownHi - def.lo + 1;
 				if( strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
 					entries = optionEntryCount( def );
@@ -1323,6 +1327,9 @@ static void readCatalogWidgets( OptionPreferences &out )
 			continue;
 #endif
 		if (isModernWaterOption(def) && !modernWaterSettingsSupported())
+			continue;
+		// a row the phone hides keeps its line: memory holds it off (forcePhoneOptions), the file stays the player's
+		if( phoneOptionsThisRun() && optionHiddenOnPhone( def ) )
 			continue;
 		Int value;
 		switch( def.kind )
@@ -1820,7 +1827,7 @@ static void saveOptions( void )
 
 		 		val = GadgetSliderGetPosition(sliderParticleCap);
 				// a phone's ceiling holds whatever a copied Options.ini or the slider's own range says
-				if( TouchUI_enabled() && val > (Int)PHONE_MAX_PARTICLE_COUNT )
+				if( phoneOptionsThisRun() && val > (Int)PHONE_MAX_PARTICLE_COUNT )
 					val = PHONE_MAX_PARTICLE_COUNT;
 
 				prefString.format("%d",val);
@@ -2062,6 +2069,9 @@ static void saveOptions( void )
 			TheDisplay->setGamma(TheGlobalData->m_displayGamma,0.0f, 1.0f, FALSE);
 		}
  	}
+
+        // whatever the page wrote, a phone keeps its ceilings (the merged models the slider set included)
+        forcePhoneOptions();
 }
 
 static void DestroyOptionsLayout() {
@@ -2448,7 +2458,7 @@ static Int graphicsQualityShownValue( GameWindow *control )
 static Int graphicsQualityStepValue( Int row, Int step )
 {
 	const Int value = TheGraphicsQualityTable[ row ].values[ step ];
-	return TouchUI_enabled() ? phoneGraphicsQualityValue( TheGraphicsQualityTable[ row ], value ) : value;
+	return phoneOptionsThisRun() ? phoneGraphicsQualityValue( TheGraphicsQualityTable[ row ], value ) : value;
 }
 
 /** Whether every control the slider sets shows this step's value. */
@@ -4270,7 +4280,7 @@ static void lookBuildLocked( void )
 	}
 	// the phone's own rows: greyed here and held off in memory whatever the file says
 	// (OptionsCatalog.h).  Nothing a phone cannot draw belongs on its page lit.
-	if( TouchUI_enabled() )
+	if( phoneOptionsThisRun() )
 		for( Int i = 0; i < TheOptionCatalogCount; ++i )
 			if( optionHiddenOnPhone( TheOptionCatalog[ i ] ) )
 				if( GameWindow *control = findOptionWidget( TheOptionCatalog[ i ] ) )
@@ -4314,7 +4324,7 @@ static Int particleCapCountForEntry( Int entry )
 	if( entry >= ARRAY_SIZE( TheParticleCapValues ) )
 		entry = ARRAY_SIZE( TheParticleCapValues ) - 1;
 	const Int count = TheParticleCapValues[ entry ];
-	return TouchUI_enabled() && count > (Int)PHONE_MAX_PARTICLE_COUNT ? (Int)PHONE_MAX_PARTICLE_COUNT : count;
+	return phoneOptionsThisRun() && count > (Int)PHONE_MAX_PARTICLE_COUNT ? (Int)PHONE_MAX_PARTICLE_COUNT : count;
 }
 
 /// the views read off their models
@@ -6248,7 +6258,7 @@ static void lookStyle( void )
 	// the merged views' entries; Reflections only where Modern water's reflections draw
 	// a phone's list stops at Anisotropic 4x (OptionsCatalog.h): 16x costs it frames and shows nothing
 	lookFillView( s_lookFiltering, "GUI:OptionsFiltering%d",
-		TouchUI_enabled() ? (Int)PHONE_TEXTURE_FILTERING_ENTRY_COUNT : (Int)TEXTURE_FILTERING_ENTRY_COUNT );
+		phoneOptionsThisRun() ? (Int)PHONE_TEXTURE_FILTERING_ENTRY_COUNT : (Int)TEXTURE_FILTERING_ENTRY_COUNT );
 	lookFillView( s_lookReflections, "GUI:OptionsReflections%d", WATER_REFLECTIONS_ENTRY_COUNT );
 	if( s_lookReflections )
 		s_lookReflections->winHide( !modernWaterSettingsSupported() );
@@ -6553,12 +6563,24 @@ void OptionsMenuInit( WindowLayout *layout, void *userData )
 	sliderParticleCapID = TheNameKeyGenerator->nameToKey( AsciiString( "OptionsMenu.wnd:ParticleCapSlider" ) );
   sliderParticleCap = TheWindowManager->winGetWindowFromId( NULL, sliderParticleCapID );
   // the slider's own range stops at the phone's ceiling, as it did before the 6.0.0 merge, so the thumb cannot pass it
-  if( sliderParticleCap && TouchUI_enabled() )
+  if( sliderParticleCap && phoneOptionsThisRun() )
   {
 		Int lo = 0, hi = 0;
 		GadgetSliderGetMinMax( sliderParticleCap, &lo, &hi );
 		TheWindowManager->winSendSystemMsg( sliderParticleCap, GSM_SET_MIN_MAX, lo,
 				hi > (Int)PHONE_MAX_PARTICLE_COUNT ? (Int)PHONE_MAX_PARTICLE_COUNT : hi );
+  }
+  // the same for the filtering slider: 16x is a desktop's, and a phone's thumb must not pass 4x
+  if( phoneOptionsThisRun() )
+  {
+		GameWindow *anisotropy = TheWindowManager->winGetWindowFromId( NULL, NAMEKEY( "OptionsMenu.wnd:SliderAnisotropy" ) );
+		if( anisotropy )
+		{
+			Int lo = 0, hi = 0;
+			GadgetSliderGetMinMax( anisotropy, &lo, &hi );
+			TheWindowManager->winSendSystemMsg( anisotropy, GSM_SET_MIN_MAX, lo,
+					hi > (Int)PHONE_MAX_ANISOTROPY ? (Int)PHONE_MAX_ANISOTROPY : hi );
+		}
   }
 
 	Color color =  GameMakeColor(255,255,255,255);
