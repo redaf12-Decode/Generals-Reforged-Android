@@ -172,7 +172,6 @@ SdlGpuFrame::SdlGpuFrame() :
 	PresentationKnown(true),
 	BackBuffer(NULL),
 	DepthStencil(NULL),
-	FrontCopy(NULL),
 	DepthFormat(SDL_GPU_TEXTUREFORMAT_INVALID),
 	BackWidth(0),
 	BackHeight(0),
@@ -524,20 +523,17 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
 	info.num_levels = 1;
 	info.sample_count = SDL_GPU_SAMPLECOUNT_1;
 	SDL_GPUTexture *back = SDL_CreateGPUTexture(GpuDevice, &info);
-	SDL_GPUTexture *front = SDL_CreateGPUTexture(GpuDevice, &info);
 	info.format = (SDL_GPUTextureFormat)DepthFormat;
 	info.usage = Depth_Usage();
 	SDL_GPUTexture *depth = SDL_CreateGPUTexture(GpuDevice, &info);
-	if (!back || !front || !depth) {
+	if (!back || !depth) {
 		if (back) SDL_ReleaseGPUTexture(GpuDevice, back);
-		if (front) SDL_ReleaseGPUTexture(GpuDevice, front);
 		if (depth) SDL_ReleaseGPUTexture(GpuDevice, depth);
 		return false;
 	}
 	// Keep the old attachments, scratch depths and snapshots until every replacement exists.
 	Release_Targets();
 	BackBuffer = back;
-	FrontCopy = front;
 	DepthStencil = depth;
 	BackWidth = width;
 	SceneGeneration = next_scene_generation();
@@ -556,11 +552,9 @@ void SdlGpuFrame::Release_Targets()
 	ScratchDepths.clear();
 	if (BackBuffer != NULL) SDL_ReleaseGPUTexture(GpuDevice, BackBuffer);
 	if (DepthStencil != NULL) SDL_ReleaseGPUTexture(GpuDevice, DepthStencil);
-	if (FrontCopy != NULL) SDL_ReleaseGPUTexture(GpuDevice, FrontCopy);
 	if (DisplayTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, DisplayTexture);
 	BackBuffer = NULL;
 	DepthStencil = NULL;
-	FrontCopy = NULL;
 	DisplayTexture = NULL;		// made again at the new size by the next offscreen Present
 }
 
@@ -1364,23 +1358,6 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
 	return true;
 }
 
-// The back buffer into the front copy, after the batch and before the picture goes out.
-bool SdlGpuFrame::Copy_To_Front(SDL_GPUCommandBuffer * commands)
-{
-	SDL_GPUBlitInfo blit;
-	SDL_zero(blit);
-	blit.source.texture = BackBuffer;
-	blit.source.w = BackWidth;
-	blit.source.h = BackHeight;
-	blit.destination.texture = FrontCopy;
-	blit.destination.w = BackWidth;
-	blit.destination.h = BackHeight;
-	blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
-	blit.filter = SDL_GPU_FILTER_NEAREST;
-	SDL_BlitGPUTexture(commands, &blit);
-	return true;
-}
-
 bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 {
 	Refresh_Water_Snapshots();
@@ -1390,7 +1367,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		Finish_Ramp_Upload(false);
 		return false;
 	}
-	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
+	bool ok = Record_Batch(commands);
 	if (Window != NULL && !Hold_Window()) {
 		// Android's background: no surface, so nothing to acquire.  The frame still runs, a
 		// network match's logic with it.
@@ -1492,7 +1469,7 @@ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsign
 		Finish_Ramp_Upload(false);
 		return false;
 	}
-	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
+	bool ok = Record_Batch(commands);
 	ok = Present_Into(commands, target, width, height, BACK_BUFFER_FORMAT, ramp) && ok;
 	const bool submitted = Submit(commands);
 	Finish_Ramp_Upload(submitted && ok);

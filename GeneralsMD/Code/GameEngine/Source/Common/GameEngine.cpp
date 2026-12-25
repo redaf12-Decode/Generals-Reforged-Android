@@ -90,6 +90,7 @@ extern "C" void AndroidCrashLogLine(const char *text);
 #include "Common/GlobalData.h"
 #include "Common/InstallFiles.h"
 #include "Common/OptionsCatalog.h"		// frameRateLimitForLevel, the picture cap's rate
+#include "Common/PictureRate.h"		// Picture_Rate_For: the one picture-rate rule, which both backends present at
 #include "Common/PerfTimer.h"
 #include "Common/JobSystem.h"
 #include "Common/LogicThread.h"
@@ -4135,19 +4136,26 @@ extern HWND ApplicationHWnd;
 	 a pass a tick is always there to be had; the pacer runs
 	 the ticks on the wall clock and catches up in a pass, and a wait outside it moves none of them.
 	 None at all for -noFPSLimit and for a pass that ran a logic frame a pass (-headless, -turbo, a
-	 replay's fast-forward, -video): those want every pass they can get. */
+	 replay's fast-forward, -video): those want every pass they can get.
+
+	 The rule itself is Common/PictureRate.h.  It is the only picture-rate rule in the engine, and it
+	 is the rate both renderers present at, because both present inside update() and return here: a
+	 device must not hold a second cap of its own. */
 static const Int SHELL_FRAME_RATE_CAP = 60;
 
 static Int renderCapFramesPerSecond( Int logicFps )
 {
-	if (TheGlobalData->m_noFrameRateCap || TheGlobalData->m_headless || TheGlobalData->m_turbo || s_passWasFast)
-		return 0;
-	Int fps = frameRateLimitForLevel( TheGlobalData->m_frameRateLimit );
-	if (fps == 0 && (!TheGameLogic->isInGame() || TheGameLogic->isInShellGame()))
-		fps = SHELL_FRAME_RATE_CAP;
-	if (fps > 0 && fps < logicFps)
-		fps = logicFps;
-	return fps;
+	PictureRateLimit limit;
+	limit.noCap = TheGlobalData->m_noFrameRateCap;
+	limit.headless = TheGlobalData->m_headless;
+	limit.turbo = TheGlobalData->m_turbo;
+	limit.fastPass = s_passWasFast;
+	limit.inGame = TheGameLogic->isInGame();
+	limit.inShell = TheGameLogic->isInShellGame();
+	limit.optionFps = frameRateLimitForLevel( TheGlobalData->m_frameRateLimit );
+	limit.logicFps = logicFps;
+	limit.shellCap = SHELL_FRAME_RATE_CAP;
+	return Picture_Rate_For( limit );
 }
 
 /* Hold the thread until the tick clock reads `deadline`.  A sleep cannot hit a point in time: Sleep(1)

@@ -285,7 +285,7 @@ public:
 	/// swapchain otherwise does (SDL frees what a submit left only as the GPU finishes it; a loop that
 	/// never waits runs ahead without bound).  With hz, the frames are paced at hz a second, each on the
 	/// next tick as vsync would put it.  Both waits add up in offscreen_ms, not acquire_ms.  The tests'
-	/// offscreen frames never ask for this: their Present stays a flush and a copy to the front.
+	/// offscreen frames never ask for this: their Present stays a flush and a copy to the target.
 	void Set_Offscreen_Presents(unsigned int hz);
 	bool Offscreen_Presents() const { return OffscreenPresents; }
 
@@ -301,9 +301,10 @@ public:
 
 	SDL_GPUDevice * Device() const { return GpuDevice; }
 	SDL_GPUTexture * Back_Buffer() const { return BackBuffer; }
-	/// What the last Present showed: the back buffer is copied here at each Present, so the front buffer
-	/// (GetFrontBufferData) is the presented picture whenever it is asked for (A3d).
-	SDL_GPUTexture * Front_Copy() const { return FrontCopy; }
+	/// D3D9's front buffer is the picture the device last presented, and the back buffer still holds it
+	/// between Present and the next frame's first draw: that is what GetFrontBufferData reads, with no
+	/// copy of the whole frame made every Present for a query no POSIX caller asks (WW3D's screenshot
+	/// path, the only one, is Windows-only).
 	/// Opaque scene before the first water draw, cached per actual colour/depth target and frame.
 	SDL_GPUTexture * Water_Background(const SdlTarget &source);
 	/// Device depth (0..1), resolved into an independent R32_FLOAT texture between render passes, in the
@@ -402,7 +403,6 @@ private:
 	bool PresentationKnown;		///< a failed backend change must be retried, never treated as a cache hit
 	SDL_GPUTexture * BackBuffer;
 	SDL_GPUTexture * DepthStencil;
-	SDL_GPUTexture * FrontCopy;			///< the last presented picture
 	SDL_GPUTexture *SunShadowTexture = NULL;
 	unsigned SunShadowSize = 0;
 	struct SmokeResources;
@@ -455,7 +455,6 @@ private:
 	bool Create_Scene_Depth_Pipeline();
 	bool Resolve_Scene_Depth(struct SDL_GPUCommandBuffer *commands, SDL_GPUTexture *source,
 		SDL_GPUTexture *destination, unsigned int width, unsigned int height);
-	bool Copy_To_Front(struct SDL_GPUCommandBuffer * commands);
 	unsigned int DepthFormat;			///< an SDL_GPUTextureFormat: D24S8 where there is one, else D32S8
 	unsigned int BackWidth;
 	unsigned int BackHeight;

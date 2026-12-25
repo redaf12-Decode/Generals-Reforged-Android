@@ -224,6 +224,15 @@ jobs:
           bash GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh 2>&1 \
             | tee logs/host/android-vulkan-probe-tests.log
 
+      - name: Run the frame-limit host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # One picture-rate rule for both renderers, the GLES device's own cap that overrode it, and the
+          # front-buffer copy the Vulkan frame made every Present for a query no POSIX caller asks.
+          bash GeneralsMD/Code/Tests/run_frame_limit_test.sh 2>&1 | tee logs/host/frame-limit-tests.log
+
       - name: Run the adaptive parallelism tests
         shell: bash
         run: |

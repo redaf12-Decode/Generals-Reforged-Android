@@ -591,8 +591,8 @@ std::string Graphics_Probe_Run(const char *backend)
         std::string report_2d;
         std::string report_performance;
         unsigned probeWidth = 320, probeHeight = 240;
-        // The benchmark measures the device, not the game's 60 Hz presentation cap.
-        setenv("ZH_GLES_FPS_CAP", "0", 1);
+        // The benchmark measures the device, not the game's picture cap: the probe runs outside the
+        // engine loop, which is where the cap is, so it presents every frame the device can make.
         const bool started_video = !SDL_WasInit(SDL_INIT_VIDEO);
         SDL_Window *window = NULL;
         RenderWindow render_window = NULL;

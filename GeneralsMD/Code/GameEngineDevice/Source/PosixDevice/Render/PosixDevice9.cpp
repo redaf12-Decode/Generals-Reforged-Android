@@ -445,9 +445,14 @@ RenderResult PosixDevice9::Gpu_Download_Front(IDirect3DSurface9 *dest)
 	if (Gpu == NULL || dest == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
+	// The front buffer is the picture the last Present showed, and the back buffer still holds it
+	// until the next frame's first draw.  A copy of the whole frame kept for this query alone cost a
+	// read and a write of the frame at every Present (12.7 MB each at 2640x1200), and nothing on this
+	// platform asks for it: D3D9's only caller, WW3D::Make_Screen_Shot, is Windows-only, and the
+	// port's own screenshot path reads the back buffer.
 	std::vector<uint8_t> presented;
 	const unsigned int width = Gpu->Width(), height = Gpu->Height();
-	if (!Gpu->Read_Back(Gpu->Front_Copy(), width, height, presented)) {
+	if (!Gpu->Read_Back(Gpu->Back_Buffer(), width, height, presented)) {
 		return D3DERR_DRIVERINTERNALERROR;
 	}
 	// Windowed, D3D9's front buffer is the display's size and the window is a part of it.  The presented

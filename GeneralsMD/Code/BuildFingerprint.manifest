@@ -1560,6 +1560,7 @@ GameEngine/Include/Common/Override.h
 GameEngine/Include/Common/PartitionSolver.h
 GameEngine/Include/Common/PerfMetrics.h
 GameEngine/Include/Common/PerfTimer.h
+GameEngine/Include/Common/PictureRate.h
 GameEngine/Include/Common/Player.h
 GameEngine/Include/Common/PlayerList.h
 GameEngine/Include/Common/PlayerTemplate.h
@@ -4518,6 +4519,7 @@ Tests/run_android_jni_contract_test.sh
 Tests/run_android_storage_tests.sh
 Tests/run_android_vulkan_probe_tests.sh
 Tests/run_data_gone_check.sh
+Tests/run_frame_limit_test.sh
 Tests/run_generals_smoke.sh
 Tests/run_gles_api_constants_test.sh
 Tests/run_gles_architecture_test.sh
@@ -4674,6 +4676,7 @@ Tests/test_options_menu.inc
 Tests/test_overlay_manifest.cpp
 Tests/test_partition_collide.inc
 Tests/test_pathfind_slicing.inc
+Tests/test_picture_rate.cpp
 Tests/test_pixelcentre.cpp
 Tests/test_posix_draw_resolve.cpp
 Tests/test_posix_gpu_draw.cpp

@@ -523,13 +523,6 @@ private:
         RenderResult Gpu_Draw_Body(const DrawCall &call);
         void Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_end);
         double LastSwapEnd;         ///< seconds, when the previous swap returned
-        // 60 Hz presentation pacing (Pace_Present): logic 30 Hz, units blended to the picture rate.
-        double Pace_Present();
-        double PacedSwapEnd;
-        double PacedMilliseconds;
-        unsigned PacedPresents;
-        unsigned PacedNotes;
-        double LastPaceMs;
         double SessionDrawMs, SessionTextureMs, SessionProgramMs, SessionConstantMs, SessionLogicMs;
         double FrameDrawMs;         ///< ms inside Gpu_Draw this frame
         double FrameProgramMs;      ///< ms of that in program lookup/build

@@ -3159,6 +3159,12 @@ if(ZH_PLATFORM_WINDOWS)
   target_link_libraries(test_clock PRIVATE winmm)		# Clock.h's Windows half: timeGetTime, timeBeginPeriod (W2)
 endif()
 
+# Common/PictureRate.h is the one picture-rate rule: the engine's loop applies it, and both renderers
+# present inside that loop, so it is the rate the GLES and SDL_GPU devices present at.  Header-only
+# and links nothing, so the Off / -noFPSLimit / shell-floor matrix runs without a display.
+add_lib_test(test_picture_rate)
+target_include_directories(test_picture_rate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine/Include)
+
 add_lib_test(test_compression compression)
 
 # The online service's connection: the JSON line reader and writer, and a TLS loopback against a server
