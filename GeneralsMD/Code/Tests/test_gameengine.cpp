@@ -13073,15 +13073,81 @@ TEST(frame_rate_limit_round_trips_through_options_ini)
 	loadOptionsFromPreferences( pref );
 	CHECK_EQ( frameRateLimitForLevel( TheGlobalData->m_frameRateLimit ), 60 );
 
-	// 7 was once 30 a second: a file that still holds it, or anything past the last level, reads as 60,
-	// the box's last row
+	// past the last level is the last, the phone's 30, which the desktop's box has no row for: there
+	// it reads as 60, the box's last row; the phone keeps it
+	TheWritableGlobalData->m_touchControls = FALSE;
 	pref[ AsciiString( "FrameRateLimit" ) ] = AsciiString( "9" );
 	loadOptionsFromPreferences( pref );
 	CHECK_EQ( TheGlobalData->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
 	pref[ AsciiString( "FrameRateLimit" ) ] = AsciiString( "7" );
 	loadOptionsFromPreferences( pref );
 	CHECK_EQ( TheGlobalData->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
-	CHECK_EQ( optionEntryForValue( *def, FRAME_RATE_LIMIT_60 ), FRAME_RATE_LIMIT_COUNT - 1 );
+	CHECK_EQ( optionEntryForValue( *def, clampOptionValue( *def, FRAME_RATE_LIMIT_30 ) ), (Int)FRAME_RATE_LIMIT_30 - 1 );
+	TheWritableGlobalData->m_touchControls = TRUE;
+	loadOptionsFromPreferences( pref );
+	CHECK_EQ( TheGlobalData->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_30 );
+	pref[ AsciiString( "FrameRateLimit" ) ] = AsciiString( "9" );
+	loadOptionsFromPreferences( pref );
+	CHECK_EQ( TheGlobalData->m_frameRateLimit, FRAME_RATE_LIMIT_COUNT - 1 );
+
+	delete TheWritableGlobalData;
+	TheWritableGlobalData = saved;
+}
+
+/** The phone's options (docs/plans/ANDROID-TOUCH-MENUS.md): the heavy looks and the desktop's window
+        rows hidden, the frame-rate box down to 60 and 30, and the ceilings held in memory.  With the flag off
+        nothing moves, so the desktop's Options.ini reads as it always did. */
+TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
+{
+	CHECK( optionHiddenOnPhone( *findOptionDef( "AmbientOcclusion" ) ) );
+	CHECK( optionHiddenOnPhone( *findOptionDef( "WindowMode" ) ) );
+	CHECK( optionHiddenOnPhone( *findOptionDef( "HudLayout" ) ) );
+	CHECK( !optionHiddenOnPhone( *findOptionDef( "ShadowQuality" ) ) );
+	CHECK( !optionHiddenOnPhone( *findOptionDef( "FrameRateLimit" ) ) );
+
+	CHECK_EQ( frameRateLimitForLevel( FRAME_RATE_LIMIT_30 ), 30 );
+	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ParticleCapSlider" ), 5000 ), 1500 );
+	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ParticleCapSlider" ), 500 ), 500 );
+	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ComboBoxShadowQuality" ), 2 ), 1 );
+	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "SliderAnisotropy" ), 16 ), 4 );
+	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "SliderAnisotropy" ), 2 ), 2 );
+
+	const OptionDef *rate = findOptionDef( "FrameRateLimit" );
+	const OptionDef *ao = findOptionDef( "AmbientOcclusion" );
+	GlobalData *saved = TheWritableGlobalData;
+	TheWritableGlobalData = NEW GlobalData;
+	GlobalData *data = TheWritableGlobalData;
+
+	// flag off: the desktop's eight entries, and forcePhoneOptions touches nothing
+	data->m_touchControls = FALSE;
+	ao->set( 1 );
+	data->m_shadowQuality = 2;
+	data->m_maxParticleCount = 5000;
+	data->m_frameRateLimit = 1;
+	CHECK_EQ( optionValueForEntry( *rate, 7 ), (Int)FRAME_RATE_LIMIT_30 );
+	forcePhoneOptions();
+	CHECK_EQ( ao->get(), 1 );
+	CHECK_EQ( data->m_shadowQuality, 2 );
+	CHECK_EQ( data->m_maxParticleCount, 5000 );
+	CHECK_EQ( data->m_frameRateLimit, 1 );
+
+	// flag on: the box is 60 then 30, and the ceilings hold
+	data->m_touchControls = TRUE;
+	CHECK_EQ( optionValueForEntry( *rate, 0 ), (Int)FRAME_RATE_LIMIT_60 );
+	CHECK_EQ( optionValueForEntry( *rate, 1 ), (Int)FRAME_RATE_LIMIT_30 );
+	CHECK_EQ( optionValueForEntry( *rate, 2 ), 0 );
+	CHECK_EQ( optionEntryForValue( *rate, FRAME_RATE_LIMIT_30 ), 1 );
+	data->m_gpuParticleCapacity = 1 << 20;
+	forcePhoneOptions();
+	CHECK_EQ( ao->get(), 0 );
+	CHECK_EQ( data->m_shadowQuality, 1 );
+	CHECK_EQ( data->m_maxParticleCount, 1500 );
+	CHECK_EQ( data->m_gpuParticleCapacity, 131072 );
+	CHECK_EQ( data->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_60 );
+	CHECK_EQ( data->m_anisotropyLevel, 4 );
+	data->m_frameRateLimit = FRAME_RATE_LIMIT_30;
+	forcePhoneOptions();
+	CHECK_EQ( data->m_frameRateLimit, (Int)FRAME_RATE_LIMIT_30 );
 
 	delete TheWritableGlobalData;
 	TheWritableGlobalData = saved;
