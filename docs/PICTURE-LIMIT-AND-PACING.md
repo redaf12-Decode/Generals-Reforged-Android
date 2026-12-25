@@ -54,6 +54,44 @@
 
 اختبار `test_picture_rate.cpp` (7 حالات، 24 تحققاً) يغطي هذا الجدول كاملاً، ويعمل بلا شاشة ولا جهاز.
 
+### 2.1 صفّا الحد في التطبيق: 60 و30 فعلاً، لا ثمانية صفوف
+
+صف `FrameRateLimit` على الهاتف ليس ثمانية مستويات: `optionEntryOrder` يعطي
+`ThePhoneFrameRateLimitEntries = { 60, 30 }` فقط، و`forcePhoneOptions` يمسك 60 إلا أن يكون اللاعب قد
+اختار 30. هذا ما طُلب: حدّان، 30 و 60، في خيارات التطبيق.
+
+**لكن الشرط الذي كان يحكم ذلك كان `-touch` وحده، والتطبيق لا يمرّره أبداً**
+(`LaunchArguments` يبني `-root` و`-generals` و`-xres/-yres` ومفاتيح الاتصال فقط)، و`GlobalData` يبدأ
+به `FALSE` لأن التطبيق يرسم طبقة لمسه الخاصة (`SdlTouch`). النتيجة على الجهاز، قبل هذا التعديل:
+
+- صندوق الحد يعرض **ثمانية** مستويات (Off, 240, 180, 165, 144, 120, 60, 30) لأن الفرع «الهاتفي» لم يكن
+  يُنفَّذ.
+- `forcePhoneOptions` كان يرجع من أول سطر، فقيمة `FrameRateLimit` تبقى ما في Options.ini، والافتراضي
+  `0` = **بلا سقف داخل المباراة**. أي أن التطبيق كان يعرض صفوف سطح المكتب ويعمل بلا حد إطارات إطلاقاً.
+
+الإصلاح: شرط واحد صريح بدل عَلَم واحد، في `Common/OptionsCatalog.h`:
+
+| الدالة | معناها |
+|---|---|
+| `phoneOptionsOn( androidBuild, touchControls )` | `androidBuild \|\| touchControls` — القاعدة وحدها |
+| `phoneBuildIsAPhone()` | `TRUE` حين يُبنى المحرك بـ `ZH_PLATFORM_ANDROID` |
+| `phoneOptionsThisRun()` | `phoneOptionsOn( phoneBuildIsAPhone(), TheGlobalData->m_touchControls )` |
+
+ويُقرأ في ثلاثة مواضع فقط، كلها عن صف الحد:
+
+1. `optionEntryOrder` → صندوق الهاتف = 60 و 30.
+2. `clampOptionValue` → قيمة 30 محفوظة على الهاتف لا تُصبح 60 على سطح المكتب.
+3. `forcePhoneOptions` → سقف 60 يُطبَّق على كل هاتف، أي مع `-touch` أو بدونه، قبل السطر
+   `if( !data->m_touchControls ) return;` الذي يُبقي بقية سقوف الهاتف (الجزيئات، الظلال، التصفية،
+   الصفوف المطفأة) لمسار `-touch` كما كانت. سبب هذا الحدّ: تشغيل الملف الشخصي الكامل على التطبيق
+   يفرض HudLayout و WaterStyle الكلاسيكيين أيضاً، وهو تغيير مرئي لم يُقس على جهاز بعد؛ إن أردناه فالسطر
+   واحد: `if( !phoneOptionsThisRun() ) return;`.
+
+**التحقق** (`Tests/run_frame_limit_test.sh`، القسم `the app is a phone without -touch`): يُترجم ملف
+اختبار صغير مرتين، مرة بلا `ZH_PLATFORM_ANDROID` ومرة به، على ترويسة `OptionsCatalog.h` الحقيقية،
+ويتحقق من جدول الحقيقة كاملاً: `phoneBuildIsAPhone()` يعطي 0 ثم 1، و`phoneOptionsOn` يعطي
+(0,0)=0، (0,1)=1، (1,0)=1، (1,1)=1. مع فحص مصدري لثلاثة مواضع القراءة. ويعمل على المضيف بلا NDK.
+
 ---
 
 ## 3. ما أُزيل من GLES ولماذا (سقف مكرر)

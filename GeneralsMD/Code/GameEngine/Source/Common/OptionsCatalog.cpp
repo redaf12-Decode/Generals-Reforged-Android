@@ -304,6 +304,12 @@ unsigned msaaSamplesForLevel( Int level )
 }
 
 //-----------------------------------------------------------------------------
+Bool phoneOptionsThisRun( void )
+{
+	return phoneOptionsOn( phoneBuildIsAPhone(), TheGlobalData != NULL && TheGlobalData->m_touchControls );
+}
+
+//-----------------------------------------------------------------------------
 static const Int TheFrameRateLimits[ FRAME_RATE_LIMIT_COUNT ] = { 0, 240, 144, 120, 60, 180, 165, 30 };
 // the combo box's order, entry to level: Off, 240, 180, 165, 144, 120, 60 (30 is the phone's, below)
 static const Int TheFrameRateLimitEntries[ FRAME_RATE_LIMIT_COUNT ] = { 0, 1, 5, 6, 2, 3, 4, 7 };
@@ -328,7 +334,7 @@ static const Int *optionEntryOrder( const OptionDef& def, Int *count )
 {
 	if( strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
 	{
-		if( TheGlobalData && TheGlobalData->m_touchControls )
+		if( phoneOptionsThisRun() )
 		{
 			*count = (Int)( sizeof( ThePhoneFrameRateLimitEntries ) / sizeof( ThePhoneFrameRateLimitEntries[ 0 ] ) );
 			return ThePhoneFrameRateLimitEntries;
@@ -1579,7 +1585,7 @@ Int clampOptionValue( const OptionDef& def, Int value )
 		value = def.hi;
 	// the phone's 30 is no row of the desktop's box: a file a phone wrote shows and caps at the box's
 	// last row, 60, so the box never opens on a blank entry
-	if( value >= FRAME_RATE_LIMIT_30 && !( TheGlobalData && TheGlobalData->m_touchControls )
+	if( value >= FRAME_RATE_LIMIT_30 && !phoneOptionsThisRun()
 			&& strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
 		return FRAME_RATE_LIMIT_60;
 	// 1 was the Red Alert style sidebar, gone on 2026-12-12: its player opens on the Reforged bar
@@ -1917,7 +1923,18 @@ Bool optionHiddenOnPhone( const OptionDef& def )
 
 void forcePhoneOptions( void )
 {
-	if( TheWritableGlobalData == NULL || !TheGlobalData->m_touchControls )
+	if( TheWritableGlobalData == NULL )
+		return;
+
+	GlobalData *data = TheWritableGlobalData;
+
+	// The picture cap holds wherever the phone's settings do, -touch or not: the app's options offer
+	// the phone's two rows (optionEntryOrder), and a stored 240 from a desktop file must not survive
+	// the box that no longer has the row.  The rest below is the twin thumbs' run alone.
+	if( phoneOptionsThisRun() && data->m_frameRateLimit != FRAME_RATE_LIMIT_30 )
+		data->m_frameRateLimit = FRAME_RATE_LIMIT_60;
+
+	if( !data->m_touchControls )
 		return;
 
 	for( Int i = 0; i < (Int)( sizeof( ThePhoneOptionRows ) / sizeof( ThePhoneOptionRows[ 0 ] ) ); ++i )
@@ -1927,7 +1944,6 @@ void forcePhoneOptions( void )
 			def->set( 0 );
 	}
 
-	GlobalData *data = TheWritableGlobalData;
 	// EA's heat shimmer is Heat Haze's other half on the screen; -rtShadows traces over any level
 	data->m_useHeatEffects = FALSE;
 	data->m_rtShadows = FALSE;
@@ -1936,8 +1952,6 @@ void forcePhoneOptions( void )
 	// 0 is the card's own choice, which a recent one makes 16x
 	if( data->m_anisotropyLevel <= 0 || data->m_anisotropyLevel > PHONE_MAX_ANISOTROPY )
 		data->m_anisotropyLevel = PHONE_MAX_ANISOTROPY;
-	if( data->m_frameRateLimit != FRAME_RATE_LIMIT_30 )
-		data->m_frameRateLimit = FRAME_RATE_LIMIT_60;
 	if( data->m_maxParticleCount > (Int)PHONE_MAX_PARTICLE_COUNT )
 		data->m_maxParticleCount = PHONE_MAX_PARTICLE_COUNT;
 	if( data->m_particleCapOverride > PHONE_MAX_PARTICLE_COUNT )

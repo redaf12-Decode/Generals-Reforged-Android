@@ -407,7 +407,7 @@ extern void logOptionCatalog( void );
 extern void saveOptionsToPreferences( UserPreferences& pref );
 
 //-----------------------------------------------------------------------------
-// The phone (TheGlobalData->m_touchControls).  A
+// The phone (phoneOptionsThisRun).  A
 // phone never draws the heavy looks and has no use for the desktop's screen, mouse and HUD rows: the
 // options screen greys them out, Accept leaves their lines in Options.ini alone, and forcePhoneOptions holds
 // them off in memory after Options.ini, after every detail preset and after the command line, so a
@@ -422,10 +422,35 @@ enum
         PHONE_GPU_PARTICLE_CAPACITY = 131072,           ///< the GPU particle ring at the Low preset's size
 };
 
+/** Whether the rules above and below are a phone's: an Android build, or -touch on a desktop.
+        *
+        * The app is a phone whatever -touch says.  It draws its own touch layer (SdlTouch and the Java
+        * overlays), so it starts without -touch, and a phone that is only ever `-touch` left the app with
+        * the desktop's list of eight picture rates and no cap of any kind.  An Android build is a phone
+        * with the twin thumbs off, and `-touch off` on a phone takes the controls away, not the settings. */
+inline Bool phoneOptionsOn( Bool androidBuild, Bool touchControls )
+{
+        return androidBuild || touchControls;
+}
+
+/** Whether this build is the app: the phone settings then hold without -touch. */
+inline Bool phoneBuildIsAPhone( void )
+{
+#if defined(ZH_PLATFORM_ANDROID)
+        return TRUE;
+#else
+        return FALSE;
+#endif
+}
+
+/** phoneOptionsOn for this run: the build this was compiled for, and TheGlobalData->m_touchControls. */
+extern Bool phoneOptionsThisRun( void );
+
 /** A row the phone does not show and Accept does not write. */
 extern Bool optionHiddenOnPhone( const OptionDef& def );
 
-/** The phone's ceilings over TheWritableGlobalData; nothing unless TheGlobalData->m_touchControls. */
+/** The phone's ceilings over TheWritableGlobalData: the picture cap is the phone's wherever it runs, the
+        * rest only under -touch (forcePhoneOptions). */
 extern void forcePhoneOptions( void );
 
 /** A quality slider column's value held to the phone's ceiling (particle cap, shadow quality,

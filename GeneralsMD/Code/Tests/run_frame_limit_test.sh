@@ -26,7 +26,10 @@
 #      it off by environment variable to measure the device at all;
 #   4. that the Vulkan frame no longer copies the whole picture into a front buffer every Present:
 #      D3D9's only GetFrontBufferData caller, WW3D::Make_Screen_Shot, is Windows-only, so that copy
-#      was a full read and write of the frame (25 MB at 2640x1200) for a query nothing could ask.
+#      was a full read and write of the frame (25 MB at 2640x1200) for a query nothing could ask;
+#   5. that the app gets the phone's picture rows without -touch.  It draws its own touch layer, so it
+#      never passes -touch, and while the phone's rules were keyed on that flag alone the app offered the
+#      desktop's eight rates and held no cap at all - the reason this session was asked for 60 and 30.
 #
 # A source check cannot see a device, but it can see a rule that only holds on one backend, and that
 # is what this session got wrong twice.
@@ -102,6 +105,38 @@ reject "$RENDER/PosixDevice9.cpp" 'Gpu->Front_Copy()' \
         "GetFrontBufferData reads the back buffer, which still holds the presented picture"
 want "$RENDER/PosixDevice9.cpp" 'Gpu->Read_Back(Gpu->Back_Buffer(), width, height, presented)' \
         "the front-buffer query reads the frame the back buffer holds"
+
+echo "== the app is a phone without -touch =="
+cat > "$OUT/phone_options.cpp" <<'EOF'
+#include "Common/OptionsCatalog.h"
+int main( void )
+{
+        if( phoneBuildIsAPhone() != ( EXPECT_PHONE_BUILD != 0 ) ) return 1;
+        if( phoneOptionsOn( FALSE, FALSE ) != FALSE ) return 2;
+        if( phoneOptionsOn( FALSE, TRUE ) != TRUE ) return 3;
+        if( phoneOptionsOn( TRUE, FALSE ) != TRUE ) return 4;
+        if( phoneOptionsOn( TRUE, TRUE ) != TRUE ) return 5;
+        return 0;
+}
+EOF
+# Lib/BaseType.h carries MSVC's #pragma warning, which GCC reports as unknown
+PHONE_INC=(-I"$ROOT/GeneralsMD/Code/GameEngine/Include" -I"$ROOT/GeneralsMD/Code/Libraries/Include"
+        -Wno-unknown-pragmas)
+"$CXX" -std=c++17 -Wall -Wextra -Werror "${PHONE_INC[@]}" -DEXPECT_PHONE_BUILD=0 \
+        "$OUT/phone_options.cpp" -o "$OUT/phone_desktop" || exit 2
+"$OUT/phone_desktop" || { echo "FAIL: a desktop build is no phone" >&2; fail=1; }
+"$CXX" -std=c++17 -Wall -Wextra -Werror "${PHONE_INC[@]}" -DZH_PLATFORM_ANDROID -DEXPECT_PHONE_BUILD=1 \
+        "$OUT/phone_options.cpp" -o "$OUT/phone_app" || exit 2
+"$OUT/phone_app" || { echo "FAIL: the Android build is a phone" >&2; fail=1; }
+
+want "$ENGINE/OptionsCatalog.cpp" 'return phoneOptionsOn( phoneBuildIsAPhone(), TheGlobalData != NULL && TheGlobalData->m_touchControls );' \
+        "the run's phone answer is the build's or -touch's"
+want "$ENGINE/OptionsCatalog.cpp" 'if( phoneOptionsThisRun() )' \
+        "the picture box is the phone's two rows wherever the phone's settings hold"
+want "$ENGINE/OptionsCatalog.cpp" 'data->m_frameRateLimit != FRAME_RATE_LIMIT_30' \
+        "the 60 cap holds on a phone, and only 30 may replace it"
+want "$ENGINE/OptionsCatalog.cpp" 'if( !data->m_touchControls )' \
+        "the rest of the phone's ceilings stay the twin thumbs' run"
 
 if [ "$fail" != 0 ]; then
         echo "frame limit checks failed" >&2

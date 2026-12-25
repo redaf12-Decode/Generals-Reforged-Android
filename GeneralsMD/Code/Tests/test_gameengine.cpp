@@ -13106,6 +13106,14 @@ TEST(phone_options_hide_cap_and_leave_the_desktop_alone)
 	CHECK( !optionHiddenOnPhone( *findOptionDef( "FrameRateLimit" ) ) );
 
 	CHECK_EQ( frameRateLimitForLevel( FRAME_RATE_LIMIT_30 ), 30 );
+	// The app never passes -touch (LaunchArguments builds -root, -generals, -xres and the online
+	// switches), so keying the phone on that flag left it with the desktop's eight rates and no cap.
+	// An Android build is a phone on its own; this host build is not one.
+	CHECK( !phoneBuildIsAPhone() );
+	CHECK( !phoneOptionsOn( FALSE, FALSE ) );
+	CHECK( phoneOptionsOn( FALSE, TRUE ) );
+	CHECK( phoneOptionsOn( TRUE, FALSE ) );
+	CHECK( phoneOptionsOn( TRUE, TRUE ) );
 	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ParticleCapSlider" ), 5000 ), 1500 );
 	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ParticleCapSlider" ), 500 ), 500 );
 	CHECK_EQ( phoneGraphicsQualityValue( *findGraphicsQualityRow( "ComboBoxShadowQuality" ), 2 ), 1 );
