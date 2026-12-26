@@ -138,8 +138,17 @@ need(cmake, 'ZH_RENDERER_VULKAN_ONLY=1', "the Vulkan target does not define its 
 need(cmake, 'ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES', "the GLES target does not define its build capability")
 need(settings, 'BuildConfig.DEFAULT_GRAPHICS_BACKEND', "GraphicsSettings does not read the APK build capability")
 need(settings, 'supportsBackend', "GraphicsSettings has no capability check")
-need(probe, 'supports(compiled, backend)', "GraphicsProbeActivity does not gate on the compiled backend")
-if probe.index("supports(compiled, backend)") > probe.index("super.onCreate"):
+# A unified APK carries both renderers, so the capability is the list the build packed.  The probe
+# still gates on that capability - not on the player's saved preference - and still before
+# super.onCreate, where SDL would create a window for whatever renderer this APK can start.
+if 'GraphicsSettings.requestedBackend' in probe or 'GraphicsSettings.backend(this)' in probe:
+    print("FAIL GraphicsProbeActivity gates on a preference instead of the APK capability")
+    sys.exit(1)
+need(probe, 'supportsBackend(this, backend)',
+     "GraphicsProbeActivity does not gate on the APK capability")
+need(settings, 'BuildConfig.GRAPHICS_BACKENDS',
+     "GraphicsSettings does not read the renderers the APK contains")
+if probe.index("supportsBackend(this, backend)") > probe.index("super.onCreate"):
     print("FAIL GraphicsProbeActivity can call super.onCreate before the capability check")
     sys.exit(1)
 need(engine, 'Graphics_Backend_Validate', "SdlGameEngine does not validate the requested backend")
