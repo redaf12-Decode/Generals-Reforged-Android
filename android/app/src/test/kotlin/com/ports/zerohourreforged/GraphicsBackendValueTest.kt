@@ -84,4 +84,43 @@ class GraphicsBackendValueTest {
         assertTrue(report.contains("compiled: vulkan"))
         assertTrue(report.contains("stage: capability"))
     }
+
+    @Test
+    fun aBundledListKeepsBothRenderersInOrder() {
+        assertEquals(
+            listOf(GraphicsBackendValue.VULKAN, GraphicsBackendValue.GLES),
+            GraphicsBackendValue.bundled("vulkan,gles"),
+        )
+        assertEquals(
+            listOf(GraphicsBackendValue.GLES, GraphicsBackendValue.VULKAN),
+            GraphicsBackendValue.bundled(" opengl , VULKAN "),
+        )
+        assertEquals(listOf(GraphicsBackendValue.VULKAN), GraphicsBackendValue.bundled(null))
+        assertEquals(listOf(GraphicsBackendValue.VULKAN), GraphicsBackendValue.bundled(""))
+        assertEquals(
+            listOf(GraphicsBackendValue.VULKAN),
+            GraphicsBackendValue.bundled("vulkan,vulkan"),
+        )
+    }
+
+    @Test
+    fun aUnifiedBuildSupportsBothRenderers() {
+        assertTrue(GraphicsBackendValue.supportsBundled("vulkan,gles", "vulkan"))
+        assertTrue(GraphicsBackendValue.supportsBundled("vulkan,gles", "gles"))
+        assertTrue(GraphicsBackendValue.supportsBundled("vulkan,gles", "OpenGL ES"))
+        assertFalse(GraphicsBackendValue.supportsBundled("vulkan", "gles"))
+        assertFalse(GraphicsBackendValue.supportsBundled("gles", "vulkan"))
+    }
+
+    @Test
+    fun aCapabilityReportNamesTheBundledRenderers() {
+        val glesOnly = GraphicsBackendValue.unsupportedReport(listOf(GraphicsBackendValue.GLES), "vulkan")
+        assertTrue(glesOnly.startsWith("UNSUPPORTED"))
+        assertTrue(glesOnly.contains("backend: vulkan"))
+        assertTrue(glesOnly.contains("compiled: gles"))
+
+        val both = GraphicsBackendValue.unsupportedReport(
+            listOf(GraphicsBackendValue.VULKAN, GraphicsBackendValue.GLES), "gles")
+        assertTrue(both.contains("compiled: vulkan,gles"))
+    }
 }

@@ -367,7 +367,9 @@
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
     <string name="graphics_backend_capability">يحتوي هذا التطبيق على محرك %1$s فقط. وهو ثابت وقت البناء ولا يمكن تبديله أثناء التشغيل.</string>
+    <string name="graphics_backend_choose">يحتوي هذا التطبيق على المحرّكين معًا. اختر الذي يبدأ به التشغيل التالي؛ ويبقى الآخر متاحًا للاختبار.</string>
     <string name="graphics_restart_note">المحرك ثابت في هذا البناء، ولا يمكن تبديله بإعادة التشغيل.</string>
+    <string name="graphics_switch_note">يُطبَّق الاختيار على التشغيل التالي؛ أمّا اللعبة الجارية فتبقى على المحرّك الذي بدأت به.</string>
 
     <string name="graphics_resolution_title">دقة العرض</string>
     <string name="graphics_resolution_body">الحجم الذي ترسم به اللعبة. تُكبَّر الصورة لتملأ الشاشة، فالحجم الأصغر يرسم بكسلات أقل ويبدو أنعم، والأكبر أحدّ وأبطأ. «تلقائي» يرسم بحجم الشاشة نفسه، وهو ما كانت تفعله اللعبة قبل وجود هذا الإعداد.</string>

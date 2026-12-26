@@ -326,6 +326,7 @@ private fun LauncherGraphicsPreview() {
                 verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
             ) {
                 GraphicsPage(
+                    backends = listOf(GraphicsBackendValue.VULKAN, GraphicsBackendValue.GLES),
                     backend = GraphicsBackendValue.GLES,
                     onBackendChange = {},
                     resolution = "1280x720",

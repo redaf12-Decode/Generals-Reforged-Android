@@ -8,6 +8,8 @@ package com.ports.zerohourreforged;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.util.List;
+
 /**
  * The player's graphics choices: which backend the game starts with, and the last report of each
  * graphics test.
@@ -29,38 +31,61 @@ public final class GraphicsSettings {
     private GraphicsSettings() {
     }
 
-    /** The renderer compiled into this APK.  The build capability is the only authority. */
+    /** The renderer a fresh installation starts with: the build's preferred one. */
     public static String compiledBackend() {
-        return GraphicsBackendValue.compiled(BuildConfig.DEFAULT_GRAPHICS_BACKEND);
+        return defaultBackend();
+    }
+
+    /** The renderers this APK contains, in the build's order; the first is the default. */
+    public static List<String> bundledBackends() {
+        return GraphicsBackendValue.bundled(BuildConfig.GRAPHICS_BACKENDS);
+    }
+
+    /** {@link #bundledBackends()} for callers that hold a Context; the list is a build capability. */
+    public static List<String> bundledBackends(Context context) {
+        return bundledBackends();
+    }
+
+    /** The renderer the build prefers when the player has not chosen one. */
+    public static String defaultBackend() {
+        final List<String> bundled = bundledBackends();
+        final String preferred = GraphicsBackendValue.normalise(BuildConfig.DEFAULT_GRAPHICS_BACKEND);
+        return bundled.contains(preferred) ? preferred : bundled.get(0);
     }
 
     /** Whether this APK contains [backend]. */
     public static boolean supportsBackend(String backend) {
-        return GraphicsBackendValue.supports(BuildConfig.DEFAULT_GRAPHICS_BACKEND, backend);
+        return GraphicsBackendValue.supportsBundled(BuildConfig.GRAPHICS_BACKENDS, backend);
+    }
+
+    /** {@link #supportsBackend(String)} for a caller that holds a Context. */
+    public static boolean supportsBackend(Context context, String backend) {
+        return supportsBackend(backend);
     }
 
     /**
-     * The backend to start the game with.  Always the compiled renderer: an old preference for
-     * the other backend is a record of a previous installation, not a capability of this one.
+     * The backend to start the game with: the player's saved choice when this APK contains it, and
+     * the build's default otherwise.  A single-renderer APK therefore still starts the renderer it
+     * was built with, however old the preference is; a unified APK honours the choice.
      */
     public static String backend(Context context) {
-        // The stored preference is deliberately not consulted: an old installation's choice is a
-        // record of what it used, not evidence that this library contains that renderer.
-        return compiledBackend();
+        final String stored = GraphicsBackendValue.normalise(
+                preferences(context).getString(KEY_BACKEND, defaultBackend()));
+        return supportsBackend(stored) ? stored : defaultBackend();
     }
 
     /** The preference the installation held, for diagnostics only; never used to start the game. */
     public static String requestedBackend(Context context) {
         return GraphicsBackendValue.normalise(
-                preferences(context).getString(KEY_BACKEND, compiledBackend()));
+                preferences(context).getString(KEY_BACKEND, defaultBackend()));
     }
 
     /** The one line the startup journal and logcat carry for the renderer decision. */
     public static String backendDiagnostic(Context context) {
         final String requested = requestedBackend(context);
         final String selected = backend(context);
-        return "compiled=" + compiledBackend() + " requested=" + requested
-                + " selected=" + selected;
+        return "bundled=" + String.join(",", bundledBackends()) + " default=" + compiledBackend()
+                + " requested=" + requested + " selected=" + selected;
     }
 
     /**

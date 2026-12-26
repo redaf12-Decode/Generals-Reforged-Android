@@ -426,7 +426,9 @@
     <string name="graphics_backend_vulkan">Vulkan</string>
     <string name="graphics_backend_gles">OpenGL ES (GLES)</string>
     <string name="graphics_backend_capability">This APK contains only the %1$s renderer. It is fixed at build time and cannot be switched at runtime.</string>
+    <string name="graphics_backend_choose">This APK contains both renderers. Pick the one the next launch uses; the other stays available to test.</string>
     <string name="graphics_restart_note">The renderer is fixed by this build; no restart can switch it.</string>
+    <string name="graphics_switch_note">The choice applies to the next launch; a running game keeps the renderer it started with.</string>
 
     <string name="graphics_resolution_title">Render resolution</string>
     <string name="graphics_resolution_body">The size the game draws at. The picture is scaled to fill the screen, so a smaller size draws fewer pixels and looks softer, and a larger one is sharper and slower. Automatic draws at the size of the screen, which is what the game did before this setting existed.</string>

@@ -48,6 +48,17 @@ android {
         val rendererBackend = (System.getenv("ZH_RENDERER_BACKEND") ?: "VULKAN").lowercase()
         buildConfigField("String", "DEFAULT_GRAPHICS_BACKEND",
             "\"${if (rendererBackend == "gles") "gles" else "vulkan"}\"")
+        // The renderers this APK contains.  A unified build names both ("vulkan,gles") and packs one
+        // isolated engine library per renderer; a single-renderer build names only its own, which is
+        // what every existing APK is.  The first entry is the default until the player chooses.
+        val graphicsBackends = (System.getenv("ZH_GRAPHICS_BACKENDS") ?: rendererBackend)
+            .split(',')
+            .map { it.trim().lowercase() }
+            .filter { it == "vulkan" || it == "gles" }
+            .distinct()
+            .ifEmpty { listOf(if (rendererBackend == "gles") "gles" else "vulkan") }
+        buildConfigField("String", "GRAPHICS_BACKENDS",
+            "\"${graphicsBackends.joinToString(",")}\"")
         // True only in the lightweight test build.  SetupActivity and NativeActivity read it to
         // explain that the engine is not in this APK instead of starting it.
         buildConfigField("boolean", "TEST_BUILD", testBuild.toString())

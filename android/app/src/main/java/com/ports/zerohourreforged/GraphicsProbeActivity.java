@@ -15,6 +15,7 @@ import android.util.Log;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 
 /**
  * Runs one graphics test and finishes.
@@ -52,15 +53,15 @@ public class GraphicsProbeActivity extends GeneralsSdlActivity {
         if (intent != null) {
             backend = GraphicsBackendValue.normalise(intent.getStringExtra(EXTRA_BACKEND));
         }
-        final String compiled = GraphicsSettings.compiledBackend();
-        if (!GraphicsBackendValue.supports(compiled, backend)) {
+        final List<String> bundled = GraphicsSettings.bundledBackends(this);
+        if (!GraphicsSettings.supportsBackend(this, backend)) {
             // This APK has no such renderer.  Write the capability report and stop before
-            // super.onCreate: calling it would make SDL create a window for the compiled backend,
+            // super.onCreate: calling it would make SDL create a window for another backend,
             // and returning without it would make Activity.performCreate throw SuperNotCalled.
-            Log.e(TAG, "GraphicsProbeActivity: " + backend + " is not in this APK; compiled=" + compiled);
-            writeUnsupportedReport(compiled, backend);
+            Log.e(TAG, "GraphicsProbeActivity: " + backend + " is not in this APK; bundled=" + bundled);
+            writeUnsupportedReport(bundled, backend);
             throw new IllegalStateException(
-                    "graphics probe " + backend + " is not in this " + compiled + " APK");
+                    "graphics probe " + backend + " is not in this APK (" + bundled + ")");
         }
         // Both variables are read natively: the backend selects the device, the probe tells
         // SDL_main to run the test instead of the game. Set before super.onCreate, where
@@ -115,7 +116,7 @@ public class GraphicsProbeActivity extends GeneralsSdlActivity {
         return "";
     }
 
-    private void writeUnsupportedReport(String compiled, String requested) {
+    private void writeUnsupportedReport(List<String> bundled, String requested) {
         final File report = reportFile();
         if (report == null) {
             Log.w(TAG, "GraphicsProbeActivity: no app storage for the unsupported-backend report");
@@ -128,7 +129,7 @@ public class GraphicsProbeActivity extends GeneralsSdlActivity {
                 return;
             }
             Files.write(report.toPath(),
-                    GraphicsBackendValue.unsupportedReport(compiled, requested)
+                    GraphicsBackendValue.unsupportedReport(bundled, requested)
                             .getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             Log.e(TAG, "GraphicsProbeActivity: could not write the unsupported-backend report", e);
@@ -182,7 +183,7 @@ public class GraphicsProbeActivity extends GeneralsSdlActivity {
      */
     @Override
     public void loadLibraries() {
-        if (!EngineLibraries.available(this)) {
+        if (!EngineLibraries.available(this, backend)) {
             throw new UnsatisfiedLinkError(getString(BuildConfig.TEST_BUILD
                     ? R.string.test_build_engine_missing
                     : R.string.setup_error_engine_missing));
@@ -190,14 +191,16 @@ public class GraphicsProbeActivity extends GeneralsSdlActivity {
         super.loadLibraries();
     }
 
+    /** The probe loads the library of the backend it was asked to test, not the game's choice. */
     @Override
     protected String[] getLibraries() {
-        return new String[] { "generals" };
+        return new String[] { EngineLibraries.engineLibraryBaseName(backend) };
     }
 
     @Override
     protected String getMainSharedObject() {
-        return getApplicationInfo().nativeLibraryDir + "/libgenerals.so";
+        return getApplicationInfo().nativeLibraryDir + "/"
+                + EngineLibraries.engineLibraryFileName(backend);
     }
 
     @Override

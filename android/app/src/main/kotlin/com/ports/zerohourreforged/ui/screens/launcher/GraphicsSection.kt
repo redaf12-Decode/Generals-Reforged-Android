@@ -41,17 +41,18 @@ internal const val GRAPHICS_BACKEND_VULKAN = "vulkan"
 internal const val GRAPHICS_BACKEND_GLES = "gles"
 
 /**
- * The renderer this APK was built with.
+ * The renderers this build contains, and which one the next launch uses.
  *
- * <p>The renderer is a build capability, not a launcher preference. A Vulkan APK carries no GLES
- * device and a GLES APK carries no Vulkan device, so the page shows only the compiled backend. It
- * never offers a renderer the native library cannot start. The test that exercises it lives in its
- * own section below the render resolution.
+ * <p>A single-renderer APK shows the one it was built with, as it always has. A unified APK lists
+ * both and the choice is a real preference: each renderer is a separate engine library, and the one
+ * selected is the one the game and the test load, each in its own process.
  *
- * @param backend the compiled renderer, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param backends the renderers this APK contains; the first is the default.
+ * @param backend the renderer the next launch uses, one of [backends].
  */
 @Composable
 internal fun GraphicsSection(
+    backends: List<String>,
     backend: String,
     onBackendChange: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -60,56 +61,73 @@ internal fun GraphicsSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
     ) {
-        val label = stringResource(
-            if (backend == GRAPHICS_BACKEND_GLES) R.string.graphics_backend_gles
-            else R.string.graphics_backend_vulkan)
         Text(
-            text = stringResource(R.string.graphics_backend_capability, label),
+            text = if (backends.size <= 1) {
+                stringResource(R.string.graphics_backend_capability, backendLabel(backend))
+            } else {
+                stringResource(R.string.graphics_backend_choose)
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectable(selected = true, role = Role.RadioButton, onClick = { onBackendChange(backend) })
-                .padding(vertical = MaterialTheme.spacing.small),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RadioButton(selected = true, onClick = null)
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyLarge,
-                modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
-            )
+        for (option in backends) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectable(
+                        selected = option == backend,
+                        role = Role.RadioButton,
+                        onClick = { onBackendChange(option) },
+                    )
+                    .padding(vertical = MaterialTheme.spacing.small),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(selected = option == backend, onClick = null)
+                Text(
+                    text = backendLabel(option),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(start = MaterialTheme.spacing.medium),
+                )
+            }
         }
         Text(
-            text = stringResource(R.string.graphics_restart_note),
+            text = stringResource(
+                if (backends.size <= 1) R.string.graphics_restart_note
+                else R.string.graphics_switch_note,
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
+/** The display name of a backend value. */
+@Composable
+private fun backendLabel(backend: String): String = stringResource(
+    if (backend == GRAPHICS_BACKEND_GLES) R.string.graphics_backend_gles
+    else R.string.graphics_backend_vulkan,
+)
+
 /**
- * The compiled renderer's test: what it does, its last verdict and report, and the action.
+ * Every bundled renderer's test: what it does, each one's last verdict, and the action.
  *
  * <p>Below the render resolution so the size a player came to change is not pushed down by
- * diagnostics.
+ * diagnostics. A unified APK lists one row per renderer, so both can be tried without changing
+ * which one the next launch uses.
  *
- * @param backend the compiled renderer whose test this is.
- * @param results the compiled backend's stored probe report, keyed by backend.
+ * @param backends the renderers this APK contains.
+ * @param results each backend's stored probe report, keyed by backend.
  * @param testing the backend whose test is running, or null.
  * @param onTest called with the backend whose test button was pressed.
  */
 @Composable
 internal fun GraphicsTestsSection(
-    backend: String,
+    backends: List<String>,
     results: Map<String, String>,
     testing: String?,
     onTest: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val report = results[backend]
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
@@ -119,31 +137,34 @@ internal fun GraphicsTestsSection(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = verdictText(backend, report, testing),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = verdictColour(backend, report, testing),
-                )
-                val detail = graphicsTestDetail(report)
-                if (detail != null && testing != backend) {
+        for (backend in backends) {
+            val report = results[backend]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = verdictText(backend, report, testing),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = verdictColour(backend, report, testing),
+                    )
+                    val detail = graphicsTestDetail(report)
+                    if (detail != null && testing != backend) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                TextButton(onClick = { onTest(backend) }, enabled = testing == null) {
+                    Text(
+                        text = stringResource(
+                            if (backend == GRAPHICS_BACKEND_GLES) R.string.graphics_test_action_gles
+                            else R.string.graphics_test_action_vulkan),
                     )
                 }
-            }
-            TextButton(onClick = { onTest(backend) }, enabled = testing == null) {
-                Text(
-                    text = stringResource(
-                        if (backend == GRAPHICS_BACKEND_GLES) R.string.graphics_test_action_gles
-                        else R.string.graphics_test_action_vulkan),
-                )
             }
         }
     }

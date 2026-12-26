@@ -12,6 +12,8 @@ import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.util.Enumeration;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -36,39 +38,62 @@ public final class EngineLibraries {
 
     private static final String TAG = "GeneralsAndroid";
 
-    /** The engine's shared library: SDL3 and the whole game are linked into this one file. */
+    /** The Vulkan engine's shared library: SDL3 and the whole game are linked into this one file. */
     public static final String ENGINE_LIBRARY = "libgenerals.so";
 
-    /** {@code lib/<abi>/libgenerals.so}, matched by suffix so the ABI is not hard-coded here. */
-    private static final String ENTRY_PREFIX = "lib/";
-    private static final String ENTRY_SUFFIX = "/" + ENGINE_LIBRARY;
+    /** The GLES engine's shared library, built and isolated from the Vulkan one. */
+    public static final String GLES_ENGINE_LIBRARY = "libgenerals_gles.so";
 
-    /** The answer for this process: the APK cannot change while it runs. */
-    private static Boolean available;
+    /** {@code lib/<abi>/...}, matched by suffix so the ABI is not hard-coded here. */
+    private static final String ENTRY_PREFIX = "lib/";
+
+    /** The answer for this process, per library: the APK cannot change while it runs. */
+    private static final Map<String, Boolean> available = new HashMap<>();
 
     private EngineLibraries() {
     }
 
+    /** The engine file the launcher loads for [backend]: one library per renderer. */
+    public static String engineLibraryFileName(String backend) {
+        return GraphicsBackendValue.isGles(backend) ? GLES_ENGINE_LIBRARY : ENGINE_LIBRARY;
+    }
+
+    /** The same name without "lib"/".so", which is what {@code System.loadLibrary} takes. */
+    public static String engineLibraryBaseName(String backend) {
+        final String file = engineLibraryFileName(backend);
+        return file.substring("lib".length(), file.length() - ".so".length());
+    }
+
     /**
-     * Whether the engine is packaged in the APK this application was installed from.
+     * Whether the engine for the backend this process starts is packaged in the APK.
      *
-     * <p>Cached: the check opens the APK, and the launcher asks on every refresh.
+     * <p>Cached per library: the check opens the APK, and a unified APK asks about the backend the
+     * player selected, which changes between launches but not inside one.
      */
     public static synchronized boolean available(Context context) {
-        if (available != null) {
-            return available;
+        return available(context, context == null
+                ? GraphicsSettings.defaultBackend()
+                : GraphicsSettings.backend(context));
+    }
+
+    /** Whether the engine for [backend] is packaged in the APK this application was installed from. */
+    public static synchronized boolean available(Context context, String backend) {
+        final String library = engineLibraryFileName(backend);
+        final Boolean cached = available.get(library);
+        if (cached != null) {
+            return cached;
         }
         ApplicationInfo info = context == null ? null : context.getApplicationInfo();
         String source = info == null ? null : info.sourceDir;
         if (source == null || source.isEmpty()) {
-            Log.w(TAG, "the application's APK path is unknown; assuming the engine is absent");
-            available = false;
+            Log.w(TAG, "the application's APK path is unknown; assuming " + library + " is absent");
+            available.put(library, false);
             return false;
         }
-        available = presentIn(new File(source));
-        Log.i(TAG, "ENGINE_LIBRARY: " + ENGINE_LIBRARY + " packaged=" + available
-                + " apk=" + source);
-        return available;
+        final boolean present = presentIn(new File(source), library);
+        available.put(library, present);
+        Log.i(TAG, "ENGINE_LIBRARY: " + library + " packaged=" + present + " apk=" + source);
+        return present;
     }
 
     /**
@@ -78,14 +103,20 @@ public final class EngineLibraries {
      * build themselves.
      */
     static boolean presentIn(File apk) {
-        if (apk == null || !apk.isFile()) {
+        return presentIn(apk, ENGINE_LIBRARY);
+    }
+
+    /** Whether {@code apk} contains {@code lib/<abi>/<library>}; the ABI is not hard-coded. */
+    static boolean presentIn(File apk, String library) {
+        if (apk == null || !apk.isFile() || library == null || library.isEmpty()) {
             return false;
         }
+        final String suffix = "/" + library;
         try (ZipFile zip = new ZipFile(apk)) {
             Enumeration<? extends ZipEntry> entries = zip.entries();
             while (entries.hasMoreElements()) {
                 String name = entries.nextElement().getName();
-                if (name.startsWith(ENTRY_PREFIX) && name.endsWith(ENTRY_SUFFIX)) {
+                if (name.startsWith(ENTRY_PREFIX) && name.endsWith(suffix)) {
                     return true;
                 }
             }
@@ -97,6 +128,6 @@ public final class EngineLibraries {
 
     /** Forgets the cached answer.  Test-only: nothing in the application changes its own APK. */
     static synchronized void forget() {
-        available = null;
+        available.clear();
     }
 }

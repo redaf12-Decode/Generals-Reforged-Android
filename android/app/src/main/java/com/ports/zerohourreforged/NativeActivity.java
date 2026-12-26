@@ -395,7 +395,8 @@ public class NativeActivity extends GeneralsSdlActivity {
             // path before SDL_CreateWindow; the game never re-reads it, so a session cannot change
             // its backend.  The probe variable is cleared here: this activity runs the game, never
             // a test, even if the process was last used for one.
-            // The stored preference is diagnostic only; the compiled renderer is what starts.
+            // The saved choice starts when this APK carries that renderer; GraphicsSettings.backend
+            // falls back to the build's default otherwise (a single-renderer APK, or an old value).
             final String requestedBackend = GraphicsSettings.requestedBackend(this);
             final String graphicsBackend = GraphicsSettings.backend(this);
             Os.setenv("ZH_GRAPHICS_BACKEND", graphicsBackend, true);
@@ -483,7 +484,9 @@ public class NativeActivity extends GeneralsSdlActivity {
      */
     @Override
     public void loadLibraries() {
-        if (!EngineLibraries.available(this)) {
+        // The backend's own library, not "some engine": a unified APK carries two, and the one
+        // this launch does not load must not satisfy the guard for the one it does.
+        if (!EngineLibraries.available(this, GraphicsSettings.backend(this))) {
             throw new UnsatisfiedLinkError(getString(BuildConfig.TEST_BUILD
                     ? R.string.test_build_engine_missing
                     : R.string.setup_error_engine_missing));
@@ -491,15 +494,21 @@ public class NativeActivity extends GeneralsSdlActivity {
         super.loadLibraries();
     }
 
-    /** SDL3 is linked into the game's own library, so that is the only one to load. */
+    /**
+     * The one engine library this launch loads: the unified APK carries one per renderer, and only
+     * the chosen backend's is loaded, so the two never share a process.  SDL3 is linked into it.
+     */
     @Override
     protected String[] getLibraries() {
-        return new String[] { "generals" };
+        final String backend = GraphicsSettings.backend(this);
+        return new String[] { EngineLibraries.engineLibraryBaseName(backend) };
     }
 
     @Override
     protected String getMainSharedObject() {
-        return getApplicationInfo().nativeLibraryDir + "/libgenerals.so";
+        final String backend = GraphicsSettings.backend(this);
+        return getApplicationInfo().nativeLibraryDir + "/"
+                + EngineLibraries.engineLibraryFileName(backend);
     }
 
     @Override

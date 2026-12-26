@@ -5,6 +5,9 @@
  */
 package com.ports.zerohourreforged;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * The two graphics backend names, and the rule that reads one from a string.
  *
@@ -65,6 +68,46 @@ public final class GraphicsBackendValue {
     /** Whether [requested] names the renderer [compiledBackend] actually contains. */
     public static boolean supports(String compiledBackend, String requested) {
         return compiled(compiledBackend).equals(normalise(requested));
+    }
+
+    /**
+     * The renderers a build contains, from a comma-separated capability list (the unified APK
+     * names both, a single-renderer APK names one).  Order is kept and duplicates dropped, so the
+     * first entry is the build's default; an empty or unreadable list degrades to Vulkan, the
+     * behaviour every installation had before the list existed.
+     */
+    public static List<String> bundled(String csv) {
+        final List<String> backends = new ArrayList<>();
+        if (csv != null) {
+            for (String part : csv.split("[,\\s]+")) {
+                if (part.isEmpty()) {
+                    continue;
+                }
+                final String backend = normalise(part);
+                if (!backends.contains(backend)) {
+                    backends.add(backend);
+                }
+            }
+        }
+        if (backends.isEmpty()) {
+            backends.add(VULKAN);
+        }
+        return backends;
+    }
+
+    /** Whether [requested] is one of the renderers a build contains. */
+    public static boolean supportsBundled(String bundledCsv, String requested) {
+        return bundled(bundledCsv).contains(normalise(requested));
+    }
+
+    /**
+     * The report a probe writes when this build does not contain [requested], naming the renders it
+     * does contain.  Never starts native code.
+     */
+    public static String unsupportedReport(List<String> available, String requested) {
+        return "UNSUPPORTED\nbackend: " + normalise(requested)
+                + "\ncompiled: " + (available == null || available.isEmpty() ? VULKAN : String.join(",", available))
+                + "\nstage: capability\nreason: this build does not contain that renderer";
     }
 
     /**

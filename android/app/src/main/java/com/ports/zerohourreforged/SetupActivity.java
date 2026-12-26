@@ -397,11 +397,12 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
             Log.i(TAG, "a launch is already in flight: not starting the game again");
             return;
         }
-        if (!EngineLibraries.available(this)) {
+        final String backend = GraphicsSettings.backend(this);
+        if (!EngineLibraries.available(this, backend)) {
             // A lightweight test build, or an installation whose engine library is gone: there is
             // no native code to start, so say why here rather than let the game process die.
-            Log.e(TAG, "ENGINE_LIBRARY: " + EngineLibraries.ENGINE_LIBRARY + " is not in this APK; "
-                    + "not starting the game");
+            Log.e(TAG, "ENGINE_LIBRARY: " + EngineLibraries.engineLibraryFileName(backend)
+                    + " is not in this APK; not starting the game");
             journal(GameRunJournal.FAILED, "engine library absent from the APK");
             showProblem(getString(BuildConfig.TEST_BUILD
                     ? R.string.test_build_engine_missing
@@ -758,16 +759,16 @@ public class SetupActivity extends ComponentActivity implements LauncherHost.Cal
     @Override
     public void onTestGraphics(String backend) {
         probeBackend = GraphicsBackendValue.normalise(backend);
-        final String compiled = GraphicsSettings.compiledBackend();
-        if (!GraphicsBackendValue.supports(compiled, probeBackend)) {
-            // Reject before starting an SDLActivity: a Vulkan APK cannot host a GLES probe, and a
-            // GLES APK cannot host a Vulkan one.  The report says which capability is missing.
-            Log.w(TAG, "GRAPHICS: " + probeBackend + " is not in this APK; compiled=" + compiled);
+        final java.util.List<String> bundled = GraphicsSettings.bundledBackends(this);
+        if (!GraphicsSettings.supportsBackend(this, probeBackend)) {
+            // Reject before starting an SDLActivity: a single-renderer APK cannot host the other
+            // renderer's probe, and a unified APK carries both.  The report names the capability.
+            Log.w(TAG, "GRAPHICS: " + probeBackend + " is not in this APK; bundled=" + bundled);
             host.finishGraphicsTest(probeBackend,
-                    GraphicsBackendValue.unsupportedReport(compiled, probeBackend));
+                    GraphicsBackendValue.unsupportedReport(bundled, probeBackend));
             return;
         }
-        if (!EngineLibraries.available(this)) {
+        if (!EngineLibraries.available(this, probeBackend)) {
             // The probe is SDL_main inside libgenerals.so, so it needs the same library the game
             // does; a test build has neither.
             Log.i(TAG, "GRAPHICS: no engine library in this APK; not running the "

@@ -33,20 +33,22 @@ import com.ports.zerohourreforged.ui.components.SectionContainer
  * window, and both apply to the next time the game starts. Settings holds what the launcher itself
  * draws - language, appearance, the touch layers - and this page holds what the game draws with.
  *
- * <p>Four sections: the compiled backend, the render size, the camera's zoom range, then the
- * backend's test. The test sits last so the setting a player came to change is not pushed down by
- * diagnostics.
+ * <p>Four sections: the renderers this build contains, the render size, the camera's zoom range,
+ * then each renderer's test. The test sits last so the setting a player came to change is not
+ * pushed down by diagnostics.
  *
- * @param backend the compiled backend, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
+ * @param backends the renderers this APK contains, in the build's order; the first is the default.
+ * @param backend the renderer the next launch uses, one of [backends].
  * @param resolution the saved render size, [com.ports.zerohourreforged.DisplayResolution.AUTO] or a
  *   mode's key.
  * @param cameraZoomOut how far the wheel and the pinch may zoom out, as a percentage of the game's
  *   own range.
  * @param cameraZoomIn how close they may zoom in, as a percentage of the game's own closest zoom.
- * @param results the compiled backend's stored test report, and [testing] the backend whose test runs now.
+ * @param results each backend's stored test report, and [testing] the backend whose test runs now.
  */
 @Composable
 internal fun ColumnScope.GraphicsPage(
+    backends: List<String>,
     backend: String,
     onBackendChange: (String) -> Unit,
     resolution: String,
@@ -67,6 +69,7 @@ internal fun ColumnScope.GraphicsPage(
         ),
     ) {
         GraphicsSection(
+            backends = backends,
             backend = backend,
             onBackendChange = onBackendChange,
         )
@@ -102,7 +105,7 @@ internal fun ColumnScope.GraphicsPage(
 
     SectionContainer(title = stringResource(R.string.graphics_tests_title)) {
         GraphicsTestsSection(
-            backend = backend,
+            backends = backends,
             results = results,
             testing = testing,
             onTest = onTestGraphics,

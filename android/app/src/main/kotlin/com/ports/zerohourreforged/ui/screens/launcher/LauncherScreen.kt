@@ -111,8 +111,9 @@ private const val TAG = "GeneralsAndroid"
  * @param language the persisted language choice, one of the [AppLanguage] values.
  * @param onLanguageChange called with the new choice; the host persists it and recreates the
  *   Activity so every resource lookup and the layout direction change together.
- * @param graphicsBackend the renderer this APK was built with, [GRAPHICS_BACKEND_VULKAN] or
- *   [GRAPHICS_BACKEND_GLES].  It is a capability, not a preference.
+ * @param graphicsBackends the renderers this APK contains, in the build's order; the first is the
+ *   default.  A single-renderer APK names one, a unified APK names both.
+ * @param graphicsBackend the renderer the next launch uses, one of [graphicsBackends].
  * @param graphicsResolution the saved render size, `auto` or a `DisplayResolution` key.
  * @param graphicsCameraZoomOut how far the player's zoom may reach out, as a percentage of the game's
  *   own range, and @param graphicsCameraZoomIn how close it may get.
@@ -167,6 +168,7 @@ internal fun LauncherScreen(
     onAppearanceChange: ((AppearanceMode, Boolean, ThemeStyle, Boolean) -> Unit)? = null,
     language: String = AppLanguage.SYSTEM,
     onLanguageChange: (String) -> Unit = {},
+    graphicsBackends: List<String> = listOf(GRAPHICS_BACKEND_VULKAN),
     graphicsBackend: String = GRAPHICS_BACKEND_VULKAN,
     graphicsResolution: String = DisplayResolution.AUTO,
     graphicsCameraZoomOut: Int = CameraLimits.DEFAULT,
@@ -369,6 +371,7 @@ internal fun LauncherScreen(
                         )
 
                         LauncherDestination.GRAPHICS -> GraphicsPage(
+                            backends = graphicsBackends,
                             backend = graphicsBackend,
                             onBackendChange = onGraphicsBackendChange,
                             resolution = graphicsResolution,

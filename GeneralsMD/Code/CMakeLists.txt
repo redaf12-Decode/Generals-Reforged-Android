@@ -275,6 +275,15 @@ if(ANDROID_RENDERER_BACKEND STREQUAL "GLES")
 else()
   message(STATUS "Renderer backend: VULKAN (SDL_GPU)")
 endif()
+
+# The file name of the Android engine library ("generals" -> libgenerals.so).  A unified APK packs
+# one library per renderer, so its GLES leg names this generals_gles; a single-renderer build keeps
+# the historical libgenerals.so.  The launcher loads the name that matches the backend, and only one
+# is ever loaded in a process.
+set(ZH_ANDROID_ENGINE_LIBRARY "generals" CACHE STRING "Android engine library name (without lib/.so)")
+if(NOT ZH_ANDROID_ENGINE_LIBRARY MATCHES "^[A-Za-z0-9_]+$")
+  message(FATAL_ERROR "ZH_ANDROID_ENGINE_LIBRARY must be a simple name, not '${ZH_ANDROID_ENGINE_LIBRARY}'")
+endif()
 if(MSVC)
   # /permissive- is off on purpose: this is 2003-era code and templates here rely on
   # pre-two-phase-lookup name binding (simplevec.h et al).
@@ -2705,10 +2714,11 @@ if(ZH_PLATFORM_POSIX)
     target_include_directories(generals PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Main ${GENERATED})
     set_target_properties(generals PROPERTIES
       CXX_STANDARD 17
-      OUTPUT_NAME "generals"
+      OUTPUT_NAME "${ZH_ANDROID_ENGINE_LIBRARY}"
       PREFIX "lib"
       SUFFIX ".so"
     )
+    message(STATUS "Android engine library: lib${ZH_ANDROID_ENGINE_LIBRARY}.so")
     target_link_libraries(generals PRIVATE sdldevice installroot ${ANDROID_LOG} ${ANDROID_NATIVE_WINDOW} ${ANDROID_LOOPER} ${ANDROID_AAUDIO} ${ANDROID_OPENSL_OPENMAX} ${ANDROID_MEDIA} ${ANDROID_Z})
     # zlib is linked whole: every object, trees.o included, has to end up in libgenerals.so.  A
     # partial link resolves _dist_code and friends against the NDK's libz stub, which is not shipped

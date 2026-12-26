@@ -138,7 +138,10 @@ class LauncherHost(
     private var touchDebugEnabled by mutableStateOf(false)
     private var touchDebugAvailable by mutableStateOf(false)
 
-    /** The compiled graphics backend and its last test report. */
+    /** The renderers this APK contains, in the build's order; the first is the default. */
+    private val graphicsBackends = GraphicsSettings.bundledBackends(activity)
+
+    /** The backend the next launch uses (one of [graphicsBackends]) and its last test report. */
     private var graphicsBackend by mutableStateOf(GraphicsSettings.backend(activity))
 
     /** The saved render size: [DisplayResolution.AUTO] or a mode's key. */
@@ -307,6 +310,7 @@ class LauncherHost(
                     touchDebugEnabled = touchDebugEnabled,
                     touchDebugAvailable = touchDebugAvailable,
                     onTouchDebugChange = callbacks::onTouchDebugChange,
+                    graphicsBackends = graphicsBackends,
                     graphicsBackend = graphicsBackend,
                     graphicsResolution = graphicsResolution,
                     graphicsCameraZoomOut = graphicsCameraZoomOut,
@@ -455,8 +459,8 @@ class LauncherHost(
     private fun onGraphicsBackendChange(value: String) {
         val backend = GraphicsBackendValue.normalise(value)
         if (!GraphicsSettings.supportsBackend(backend)) {
-            // The page only offers the compiled renderer; reject anything else rather than
-            // writing a preference the native library cannot start.
+            // The page only offers the renderers this build contains; reject anything else rather
+            // than writing a preference with no library to start it.
             return
         }
         if (graphicsBackend == backend) {
@@ -519,8 +523,7 @@ class LauncherHost(
         val backend = GraphicsBackendValue.normalise(value)
         if (!GraphicsSettings.supportsBackend(backend)) {
             graphicsResults = graphicsResults + (backend to
-                GraphicsBackendValue.unsupportedReport(
-                    GraphicsSettings.compiledBackend(), backend))
+                GraphicsBackendValue.unsupportedReport(graphicsBackends, backend))
             return
         }
         graphicsTesting = backend
@@ -545,7 +548,7 @@ class LauncherHost(
 
     private fun readGraphicsResults(context: android.content.Context): Map<String, String> {
         val results = HashMap<String, String>()
-        for (backend in listOf(GraphicsSettings.compiledBackend())) {
+        for (backend in GraphicsSettings.bundledBackends(context)) {
             val report = GraphicsSettings.result(context, backend)
             if (report.isNotEmpty()) {
                 results[backend] = report
