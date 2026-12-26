@@ -51,7 +51,9 @@ class EngineLibrariesTest {
 
     /** An APK is a zip; only the entry names matter to the rule. */
     private fun apk(vararg entries: String): File {
-        val file = folder.newFile("test.apk")
+        // A fresh name per call: a test may ask about more than one APK, and TemporaryFolder.newFile
+        // refuses a second file with the same name.
+        val file = File.createTempFile("apk", ".apk", folder.root)
         ZipOutputStream(file.outputStream()).use { zip ->
             for (entry in entries) {
                 zip.putNextEntry(ZipEntry(entry))
