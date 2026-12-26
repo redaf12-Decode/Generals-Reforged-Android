@@ -15,6 +15,7 @@
 **      You should have received a copy of the GNU General Public License
 **      along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+// Modified 2026 by İlyas Akın for the macOS/Linux port; see NOTICE.md and the git history.
 
 package com.ports.zerohourreforged
 
@@ -70,8 +71,11 @@ class DisplayResolutionTest {
 
     @Test
     fun everyOfferedSizeIsTheEngineArgument() {
-        assertEquals(17, DisplayResolution.modes().size)
+        // The engine's own list (RenderSizes.h) holds the same sixteen; GeneralsMD/Code/Tests/
+        // run_render_sizes_test.sh fails when the two disagree.
+        assertEquals(16, DisplayResolution.modes().size)
         for (mode in DisplayResolution.modes()) {
+            assertTrue("${mode.key()} is under the game's 800x600 floor", mode.width >= 800 && mode.height >= 600)
             assertEquals(
                 "the flags for ${mode.key()}",
                 listOf("-root", "/games/Zero Hour", "-xres", "${mode.width}", "-yres", "${mode.height}"),

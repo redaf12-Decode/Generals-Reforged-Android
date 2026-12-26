@@ -38,6 +38,7 @@
 #include "GraphicsBackend.h"
 #include "MilesAudioDevice/MilesAudioManager.h"
 #include "Common/GlobalData.h"		// -nodevice picks the radar, as on Windows
+#include "Common/RenderSizes.h"		// a size the launcher offers is drawn as asked
 #include "Common/FramePacer.h"		// the panel's rate, and forgetting the schedule across a pause
 #include "Common/WindowMode.h"
 #include "Win32Device/Common/HeadlessRadar.h"
@@ -1037,7 +1038,12 @@ GameLogic *SdlGameEngine::createGameLogic( void ) { return NEW W3DGameLogic; }
 /* A phone draws at most ANDROID_RENDER_LINES lines, its own shape kept: a 3120x1440 panel is drawn at
 	 2340x1080 and scaled up on the way out, a 2400x1080 one as it is.  Here because this is the last word
 	 before the display is made: after Options.ini (a first run's native size included, Monitors.h) and
-	 after the command line. */
+	 after the command line.
+
+	 A size from the game's own list is left alone (RenderSizes.h): the launcher's render-size row offers
+	 exactly those, the options menu offers them back, and a player shown "2560 x 1440" there must not get a
+	 picture drawn at 1920x1080 and scaled up.  The cap is the engine's answer for a size nobody chose, the
+	 panel's own that Automatic asks for, and it stays that size's ceiling. */
 #ifdef __ANDROID__
 static const Int ANDROID_RENDER_LINES = 1080;
 
@@ -1046,6 +1052,12 @@ static void capRenderSize( void )
 	GlobalData *data = TheWritableGlobalData;
 	if (data == NULL || data->m_yResolution <= ANDROID_RENDER_LINES || data->m_xResolution <= 0)
 		return;
+	if (isRenderSize( data->m_xResolution, data->m_yResolution ))
+	{
+		DEBUG_LOG(( "SdlGameEngine: %dx%d is one of the game's render sizes, drawn as asked\n",
+			data->m_xResolution, data->m_yResolution ));
+		return;
+	}
 	const Int width = (Int)(((Int64)data->m_xResolution * ANDROID_RENDER_LINES + data->m_yResolution / 2)
 		/ data->m_yResolution) & ~1;
 	DEBUG_LOG(( "SdlGameEngine: %dx%d capped to %dx%d\n", data->m_xResolution, data->m_yResolution, width,

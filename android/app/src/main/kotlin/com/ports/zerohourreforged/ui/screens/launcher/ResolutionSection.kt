@@ -15,6 +15,7 @@
 **      You should have received a copy of the GNU General Public License
 **      along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+// Modified 2026 by İlyas Akın for the macOS/Linux port; see NOTICE.md and the git history.
 
 package com.ports.zerohourreforged.ui.screens.launcher
 
@@ -159,7 +160,6 @@ internal fun resolutionOptionLabel(value: String): Int =
 /** The label for one offered size, by the mode's own id. */
 @StringRes
 internal fun resolutionLabel(id: String): Int = when (id) {
-    "vga" -> R.string.graphics_resolution_vga
     "svga" -> R.string.graphics_resolution_svga
     "xga" -> R.string.graphics_resolution_xga
     "xga_plus" -> R.string.graphics_resolution_xga_plus

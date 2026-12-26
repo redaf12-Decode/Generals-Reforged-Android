@@ -579,8 +579,17 @@ public final class StorageTests {
         check("Automatic is the stored default", DisplayResolution.AUTO.equals("auto"), "");
         check("an unset value is Automatic", DisplayResolution.isAuto(null), "");
         check("an unknown size is Automatic", DisplayResolution.isAuto("1234x567"), "");
-        check("the offered sizes number seventeen", DisplayResolution.modes().size() == 17,
+        check("the offered sizes number sixteen", DisplayResolution.modes().size() == 16,
                 DisplayResolution.modes().size());
+        // 800x600 is the size the game's layouts were drawn at, and the engine keeps a font at its
+        // designed size under it, so nothing smaller is offered - and the engine's own list
+        // (RenderSizes.h, compared by run_render_sizes_test.sh) holds the same sixteen.
+        boolean atOrAboveTheFloor = true;
+        for (DisplayResolution.Mode mode : DisplayResolution.modes()) {
+            atOrAboveTheFloor &= mode.width >= 800 && mode.height >= 600;
+        }
+        check("no size is under the game's 800x600 floor", atOrAboveTheFloor, "");
+        check("640x480 is no longer offered", DisplayResolution.parse("640x480") == null, "");
         // The ladder runs by long side, and by area within one long side: 1280x720 then 1280x800
         // then 1280x960, 1366x768 after them, and so on down to 3840x2160.
         boolean ascending = true;

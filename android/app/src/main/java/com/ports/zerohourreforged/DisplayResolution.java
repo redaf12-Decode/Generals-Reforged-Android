@@ -15,6 +15,7 @@
 **      You should have received a copy of the GNU General Public License
 **      along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
+// Modified 2026 by İlyas Akın for the macOS/Linux port; see NOTICE.md and the git history.
 
 package com.ports.zerohourreforged;
 
@@ -31,6 +32,13 @@ import java.util.Locale;
  * GLES presenters scale up to the panel. A smaller buffer is therefore faster and softer, and
  * "Automatic" asks for no buffer at all - the game draws at the panel's own resolution, which is
  * what it did before this setting existed.
+ *
+ * <p>This is the engine's own list too: {@code GeneralsMD/Code/GameEngine/Include/Common/
+ * RenderSizes.h} holds the same sizes, the game's options menu offers them back and draws each one
+ * as asked. The two are compared by {@code GeneralsMD/Code/Tests/run_render_sizes_test.sh}, so a
+ * size added here alone would be a choice the game cannot show. Nothing under 800x600 is offered:
+ * that is the size the game's layouts were drawn at, and the engine keeps a font at its designed
+ * size below it, so the lettering would overflow its boxes.
  *
  * <p>Stored as the size itself ({@code "1280x720"}), not as an index: the list may grow or be
  * reordered, and a stored index would then silently change the player's choice. Anything not in
@@ -72,7 +80,6 @@ public final class DisplayResolution {
 
     static {
         List<Mode> modes = new ArrayList<>();
-        modes.add(new Mode("vga", 640, 480));
         modes.add(new Mode("svga", 800, 600));
         modes.add(new Mode("xga", 1024, 768));
         modes.add(new Mode("xga_plus", 1152, 864));

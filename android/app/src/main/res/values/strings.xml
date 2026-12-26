@@ -434,7 +434,6 @@
     <string name="graphics_resolution_body">The size the game draws at. The picture is scaled to fill the screen, so a smaller size draws fewer pixels and looks softer, and a larger one is sharper and slower. Automatic draws at the size of the screen, which is what the game did before this setting existed.</string>
     <string name="graphics_resolution_field">Resolution</string>
     <string name="graphics_resolution_auto">Automatic — the size of the screen (recommended)</string>
-    <string name="graphics_resolution_vga">640 × 480 — VGA (4:3)</string>
     <string name="graphics_resolution_svga">800 × 600 — SVGA (4:3)</string>
     <string name="graphics_resolution_xga">1024 × 768 — XGA (4:3)</string>
     <string name="graphics_resolution_xga_plus">1152 × 864 — XGA+ (4:3)</string>
@@ -480,7 +479,7 @@
     <string name="graphics_test_failed">Failed</string>
     <string name="graphics_test_unsupported">Not supported on this device</string>
     <string name="help_graphics_resolution_title">Render resolution</string>
-    <string name="help_graphics_resolution_body">The game builds its own frame at this size and the renderer scales it to the screen, exactly as a desktop window of this size scaled to a fullscreen display. 640 × 480 and 800 × 600 are the classic sizes and are the fastest; 1920 × 1080 and above cost as many pixels as a monitor. Automatic is the screen itself and is the default.</string>
+    <string name="help_graphics_resolution_body">The game builds its own frame at this size and the renderer scales it to the screen, exactly as a desktop window of this size scaled to a fullscreen display. The game offers these same sizes in its own options screen, and draws the one you pick here. 800 × 600 is the smallest and the fastest - the size the game was drawn at - and 1920 × 1080 and above cost as many pixels as a monitor, so a phone may not hold its frame rate there. Automatic is the screen itself, drawn at no more than 1080 lines on a phone, and is the default.</string>
 
     <!-- The Online page: the account on zerohour.gg, the server list the site publishes, and the
          phone's own network. -->

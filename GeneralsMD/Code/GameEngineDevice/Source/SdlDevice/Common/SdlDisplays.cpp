@@ -22,6 +22,8 @@
 
 #include "SdlDevice/Common/SdlDisplays.h"
 
+#include "Common/RenderSizes.h"
+
 #include "SdlDevice/Common/SdlPanel.h"
 
 #include <SDL3/SDL.h>
@@ -120,13 +122,8 @@ static SDL_DisplayID displayNamed( const char *device )
 }
 
 /** Adds one size to the sorted, duplicate-free list; the same rules as Windows' listDisplayModes. */
-static void addMode( DisplayModeEntry *entries, int capacity, int &count, const SDL_DisplayMode *mode )
+static void addModeSize( DisplayModeEntry *entries, int capacity, int &count, int width, int height )
 {
-	if (mode == NULL || SDL_BITSPERPIXEL( mode->format ) < MIN_DISPLAY_MODE_BITS)
-		return;
-	const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
-	const int width = (int)toPixels( mode->w, density );
-	const int height = (int)toPixels( mode->h, density );
 	if (width < MIN_DISPLAY_MODE_WIDTH || height < MIN_DISPLAY_MODE_HEIGHT)
 		return;
 
@@ -144,13 +141,34 @@ static void addMode( DisplayModeEntry *entries, int capacity, int &count, const 
 	++count;
 }
 
+/** Adds one mode SDL reports, in the display's own pixels rather than its points; as addModeSize. */
+static void addMode( DisplayModeEntry *entries, int capacity, int &count, const SDL_DisplayMode *mode )
+{
+	if (mode == NULL || SDL_BITSPERPIXEL( mode->format ) < MIN_DISPLAY_MODE_BITS)
+		return;
+	const float density = mode->pixel_density > 0.0f ? mode->pixel_density : 1.0f;
+	addModeSize( entries, capacity, count, (int)toPixels( mode->w, density ), (int)toPixels( mode->h, density ) );
+}
+
 static int sdlListDisplayModes( const char *device, DisplayModeEntry *entries, int capacity )
 {
+	int count = 0;
+#if defined(ZH_PLATFORM_ANDROID)
+	// A phone's display has one size, and SDL may report none at all (no fullscreen mode, or a 16-bit
+	// desktop one), which left the options menu listing nothing but Monitors.h's 800x600 floor while
+	// the game drew whatever the launcher asked for - and accepting any option there wrote the panel's
+	// size over the player's choice.  The frame is a back buffer the presenter scales to the panel
+	// (SdlPresentFit.h), so every size the game renders to is a mode this display offers: the list is
+	// the launcher's own (RenderSizes.h), and it is offered even for a display SDL cannot name.
+	const DisplayModeEntry *sizes = renderSizes();
+	for (int index = 0; index < RENDER_SIZE_COUNT; ++index)
+		addModeSize( entries, capacity, count, sizes[index].width, sizes[index].height );
+#endif
+
 	const SDL_DisplayID display = displayNamed( device );
 	if (display == 0)
-		return 0;
+		return count;
 
-	int count = 0;
 	int modeCount = 0;
 	SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes( display, &modeCount );
 	if (modes != NULL)

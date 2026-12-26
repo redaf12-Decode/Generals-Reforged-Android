@@ -20,6 +20,7 @@
 // The caps, the Check* answers and the identifier are in PosixD3D9Caps.cpp.  See PosixDevice9.h.
 
 #include "PosixDevice9.h"
+#include "Common/RenderSizes.h"
 #include "GraphicsBackend.h"
 #ifdef ZH_RENDERER_GLES_ONLY
 #include "GlesDirect3D9.h"
@@ -66,22 +67,16 @@ unsigned int PosixDirect3D9::GetAdapterCount()
 	return 1;
 }
 
-// The display modes the options screen offers and Set_Render_Device checks a full-screen request
-// against.  Fixed until the window (C2) and A3's swap chain report what the display really has; a
-// windowed request, which is what -headless makes, is not checked against this list.
+// The modes this adapter offers: the sizes the game renders to, from RenderSizes.h - the same list the
+// launcher's dropdown offers and the presenter scales to the panel (SdlPresentFit.h) - and then the
+// display's own size, in both orientations, because a phone's panel is on no fixed list.  A windowed
+// request, which is what -headless makes, is not checked against any of this.
 struct PosixMode
 {
 	unsigned int Width;
 	unsigned int Height;
 };
 
-static const PosixMode MODES[] =
-{
-	{  640,  480 }, {  800,  600 }, { 1024,  768 }, { 1152,  864 }, { 1280,  720 }, { 1280,  800 },
-	{ 1280, 1024 }, { 1366,  768 }, { 1440,  900 }, { 1600,  900 }, { 1680, 1050 }, { 1920, 1080 },
-	{ 1920, 1200 }, { 2560, 1440 }
-};
-static const unsigned int MODE_COUNT = sizeof(MODES) / sizeof(MODES[0]);
 static const unsigned int REFRESH_RATE = 60;
 
 static bool mode_format(D3DFORMAT format)
@@ -90,12 +85,12 @@ static bool mode_format(D3DFORMAT format)
 	return format == D3DFMT_X8R8G8B8 || format == D3DFMT_R5G6B5;
 }
 
-// The fixed list above cannot know the panel.  A phone's own mode - 2640x1200, or 1200x2640 held
-// the other way - is not in it, and Set_Render_Device does not ask for a size it cannot find: it
-// gives up on the mode, leaves the depth format it chose unused, and falls back to D16 for a game
-// asking for 16-bit colour.  A 16-bit depth buffer at that resolution z-fights the terrain and the
-// water, which is what a capture at the panel's own size showed and what the same game at 800x600
-// did not.  The display's own mode is therefore enumerated after the fixed list, in both
+// No fixed list can know the panel.  A phone's own mode - 2640x1200, or 1200x2640 held the other
+// way - is not one of the render sizes, and Set_Render_Device does not ask for a size it cannot
+// find: it gives up on the mode, leaves the depth format it chose unused, and falls back to D16 for
+// a game asking for 16-bit colour.  A 16-bit depth buffer at that resolution z-fights the terrain
+// and the water, which is what a capture at the panel's own size showed and what the same game at
+// 800x600 did not.  The display's own mode is therefore enumerated after the render sizes, in both
 // orientations, because the app can start before Android has applied the landscape lock.
 static bool desktop_mode_at(unsigned int index, PosixMode &mode)
 {
@@ -121,7 +116,7 @@ unsigned int PosixDirect3D9::GetAdapterModeCount(unsigned int adapter, D3DFORMAT
 		return 0;
 	}
 	PosixMode ignored;
-	return MODE_COUNT + (desktop_mode_at(0, ignored) ? 2u : 0u);
+	return (unsigned int)RENDER_SIZE_COUNT + (desktop_mode_at(0, ignored) ? 2u : 0u);
 }
 
 RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT format, unsigned int mode,
@@ -131,9 +126,10 @@ RenderResult PosixDirect3D9::EnumAdapterModes(unsigned int adapter, D3DFORMAT fo
 		return D3DERR_INVALIDCALL;
 	}
 	PosixMode entry;
-	if (mode < MODE_COUNT) {
-		entry = MODES[mode];
-	} else if (!desktop_mode_at(mode - MODE_COUNT, entry)) {
+	if (mode < (unsigned int)RENDER_SIZE_COUNT) {
+		entry.Width = (unsigned int)renderSizes()[mode].width;
+		entry.Height = (unsigned int)renderSizes()[mode].height;
+	} else if (!desktop_mode_at(mode - (unsigned int)RENDER_SIZE_COUNT, entry)) {
 		return D3DERR_INVALIDCALL;
 	}
 	display_mode->Width = entry.Width;

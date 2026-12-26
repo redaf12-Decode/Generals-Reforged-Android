@@ -272,6 +272,16 @@ jobs:
           # rule is one header, but a limit that never reaches setHeightAboveGround is the bug.
           bash GeneralsMD/Code/Tests/run_camera_limit_test.sh 2>&1 | tee logs/host/camera-limit-tests.log
 
+      - name: Run the render size host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The sizes the launcher offers and the sizes the game draws are one list in one header: the
+          # options menu used to list only the 800x600 floor while the game drew the launcher's size, and
+          # accepting any option there wrote the panel's size over the player's choice.
+          bash GeneralsMD/Code/Tests/run_render_sizes_test.sh 2>&1 | tee logs/host/render-size-tests.log
+
       - name: Run the adaptive parallelism tests
         shell: bash
         run: |

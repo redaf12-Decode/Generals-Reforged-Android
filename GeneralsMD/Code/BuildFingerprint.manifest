@@ -1579,6 +1579,7 @@ GameEngine/Include/Common/RandomValue.h
 GameEngine/Include/Common/Recorder.h
 GameEngine/Include/Common/Registry.h
 GameEngine/Include/Common/RegistryFile.h
+GameEngine/Include/Common/RenderSizes.h
 GameEngine/Include/Common/ResolutionRequest.h
 GameEngine/Include/Common/ResourceGatheringManager.h
 GameEngine/Include/Common/STLTypedefs.h
@@ -4567,6 +4568,7 @@ Tests/run_locomotor_check.sh
 Tests/run_net_check.sh
 Tests/run_online_profile_test.sh
 Tests/run_phone_options_test.sh
+Tests/run_render_sizes_test.sh
 Tests/run_replay_check.sh
 Tests/run_touch_hud_routing_test.sh
 Tests/run_touch_placement_test.sh
@@ -4701,6 +4703,7 @@ Tests/test_premain_strings.cpp
 Tests/test_production_input.inc
 Tests/test_registryfile.cpp
 Tests/test_render_hooks.cpp
+Tests/test_render_sizes.cpp
 Tests/test_renderer_atmosphere.cpp
 Tests/test_renderer_effects.cpp
 Tests/test_renderer_lighting.cpp
