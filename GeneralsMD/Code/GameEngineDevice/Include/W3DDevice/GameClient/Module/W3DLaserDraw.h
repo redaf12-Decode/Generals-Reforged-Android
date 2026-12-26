@@ -50,8 +50,11 @@ struct LaserHeat
 	Vector3 start;
 	Vector3 end;
 	Real glowWidth;		///< the halo's whole width, world units
-	Real coreRadius;	///< half the body's width: the beam a viewer sees, which must not move
+	Real coreRadius;	///< half the width that must not move: the body, or an orbital beam's whole halo
+	Real bodyRadius;	///< half the body's width
 	Real light;				///< the glow's brightness with the fade, 0 to 1
+	Vector3 hue;			///< the glow's colour at full brightness
+	Bool landed;			///< an orbital beam come down and on the ground: its foot shimmers and lights the ground
 };
 
 class W3DLaserDrawModuleData : public ModuleData
@@ -114,10 +117,12 @@ public:
 protected:
 
 	void drawGlow( Real widthScale, Real sinceArrivalMs );
+	void drawFlow( Real widest, Real widthScale, const Vector3 &hue, Real light, Real sinceArrivalMs );
 
 	SegmentedLineClass **m_line3D;  ///< line 3D for effect
 	SegmentedLineClass **m_glow3D;  ///< halo, body and hot core per segment, NULL for beams that do not glow
 	SegmentedLineClass *m_flare3D[ 4 ];	///< muzzle glow and core, impact glow and core; made beside m_glow3D
+	SegmentedLineClass *m_flow3D[ 12 ];	///< an orbital beam's bolts of lightning pouring along it; made on its first draw
 	Vector3 m_beamStart;						///< the first segment's start and the last one's end, for the flares
 	Vector3 m_beamEnd;
 	Real m_glowWidth;								///< the halo's and the body's widths as last placed, for gatherHeat
@@ -129,6 +134,10 @@ protected:
 	Bool m_started;									///< drawn once, so m_birthMs and m_travels are set
 	Bool m_travels;									///< travels out from the muzzle; false when it carries on from a beam just drawn
 	Bool m_travelDrawn;							///< the last draw had the head on its way, so this one places the whole beam
+	Bool m_orbital;									///< as long as the Particle Cannon's beam: its own slower travel and landing
+	Bool m_shockwaveSent;						///< the ring it throws across the ground as it lands is on its way
+	Real m_sinceArrivalMs;					///< the last draw's, negative while the head was on its way
+	Vector3 m_hue;									///< the last draw's glow colour, for gatherHeat
 	TextureClass *m_texture;
 	Real m_textureAspectRatio;			///< aspect ratio of texture
 	Bool m_selfDirty;								// not saved

@@ -66,6 +66,7 @@
 #include "GameLogic/VictoryConditions.h"
 #include "GameClient/DisconnectMenu.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/MatchMessages.h"
 #include "GameClient/AllyViews.h"
 #include "Platform/StrdupAsWindows.h"
 
@@ -1353,7 +1354,15 @@ void ConnectionManager::processChat(NetChatCommandMsg *msg)
 	
 	if ( (slotBit(m_localSlot) & msg->getPlayerMask() ) && canSeeChat  )
 	{
-		TheInGameUI->chatMessage(player, msg->getText());
+		// a player still in the match whom the line was not sent to: it went to his allies.  A watcher's goes to
+		// everyone and is hidden above
+		Bool toAllies = FALSE;
+		for (Int slot = 0; slot < MAX_SLOTS; ++slot)
+		{
+			if (TheGameInfo->getConstSlot(slot)->isHuman() && !(msg->getPlayerMask() & slotBit(slot)))
+				toAllies = !fromObserver;
+		}
+		TheInGameUI->chatMessage(player, msg->getText(), toAllies);
 
 		// feedback for received chat messages in-game
 		AudioEventRTS audioEvent("GUICommunicatorIncoming");
@@ -1448,7 +1457,7 @@ void ConnectionManager::processFile(NetFileCommandMsg *msg)
 	}
 	else
 	{
-		DEBUG_LOG(("Cannot open file!\n"));
+		DEBUG_LOG(("Cannot open file! '%s' could not be created (errno %d)\n", realFileName.str(), errno));
 	}
 
 	DEBUG_LOG(("ConnectionManager::processFile() - sending a NetFileProgressCommandMsg\n"));
@@ -2149,26 +2158,6 @@ Int commandsReadyDebugSpewage = 0;
 /**
  * Returns true if all the commands for the given frame are ready to be executed.
  */
-/**
- * How many frames the room could play right now without waiting, counted from fromFrame.  A read
- * only: allCommandsReady asks for a resend when it finds a frame in a bad state, and this is for a
- * readout, which must not change what goes on the wire.
- */
-UnsignedInt ConnectionManager::countFramesReady(UnsignedInt fromFrame, UnsignedInt maxFrames) {
-	for (UnsignedInt ready = 0; ready < maxFrames; ++ready) {
-		const UnsignedInt frame = fromFrame + ready;
-		for (Int i = 0; i < MAX_SLOTS; ++i) {
-			if ((m_frameData[i] == NULL) || m_frameData[i]->getIsQuitting()) {
-				continue;
-			}
-			if (m_frameData[i]->getFrameCommandCount(frame) != m_frameData[i]->getCommandCount(frame)) {
-				return ready;
-			}
-		}
-	}
-	return maxFrames;
-}
-
 Bool ConnectionManager::allCommandsReady(UnsignedInt frame, Bool justTesting /* = FALSE */) {
 	Bool retval = TRUE;
 	/* Read after the loop, and the loop can exit before ever assigning it. */
@@ -2373,10 +2362,11 @@ void ConnectionManager::showPlayerLine(Int slot, const char *label) {
 	AsciiString slotName;
 	slotName.format( "player%d", slot );
 	Player *player = ThePlayerList->findPlayerWithNameKey( TheNameKeyGenerator->nameToKey( slotName ) );
-	if( player )
-		TheInGameUI->playerMessage( player, line );
-	else
+	const Bool hasLeft = strcmp( label, "Network:PlayerLeftGame" ) == 0;
+	if( player == NULL )
 		TheInGameUI->message( UnicodeString( u"%ls" ), line.str() );
+	else if( !hasLeft || !MatchMessages_note( NOTE_LEFT, player ) )
+		TheInGameUI->playerMessage( player, line );
 
 	// People are boneheads. Also play a sound
 	static AudioEventRTS leftGameSound("GUIMessageReceived");
@@ -2542,8 +2532,9 @@ void ConnectionManager::parseUserList(const GameInfo *game)
 	if (!game)
 		return;
 
-	// every machine reads the same game options, so every machine starts the room at the same speed
-	m_frameMetrics.setMatchFps(GameEngine_matchFramesPerSecond());
+	// every machine reads the same game options, so every machine starts the room at the same speed:
+	// the native tick, or fewer at the host's slow pick (0.5x, 0.75x), which run-ahead never climbs past
+	m_frameMetrics.setMatchFps(GameEngine_roomFramesPerSecond(game->getGameSpeedPercent()));
 
 	Int i;
 	Int numUsers = 0;

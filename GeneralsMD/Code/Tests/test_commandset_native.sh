@@ -124,8 +124,10 @@ for name, slots in expected.items():
     if actual != slots:
         fail("restored CommandSet is not the retail definition: " + name)
 
-# 2. No synthetic command definitions remain.
-forbidden_names = ("Command_ForceAttack", "Command_EvacuateAt")
+# 2. No synthetic command definitions remain.  Command_EvacuateAt is not synthetic: it is the
+# targeting button upstream 6.0.0's Evacuate-asks-where feature arms (ControlBar::evacuateSelection),
+# so it is expected, not forbidden.
+forbidden_names = ("Command_ForceAttack",)
 for typ, name in order:
     if name.startswith("GX_Command_Touch"):
         fail("synthetic touch button still defined: " + name)
@@ -175,18 +177,17 @@ for needle, label in [
 
 expect_absent(store, "friend_newCommandButton", "CommandStore.h still exposes the touch button factory")
 expect_absent(processing, "GUI_COMMAND_GX", "processCommandUI still handles a GX command")
-expect_absent(ai, "unloadsWhereSent", "AIGroup.cpp still has the targeted-unload helper")
-expect_absent(aih, "unloadsWhereSent", "AI.h still declares the targeted-unload helper")
-expect_absent(hotkey, "isEvacuateButton", "HotKey.cpp still has the Alt+Evacuate shortcut")
+expect_present(ai, "unloadsWhereSent", "AIGroup.cpp lost the targeted-unload helper")
+expect_present(aih, "unloadsWhereSent", "AI.h lost the targeted-unload helper")
+expect_present(hotkey, "isEvacuateButton", "HotKey.cpp lost the Alt+Evacuate shortcut")
 
 expect_present(processing, "case GUI_COMMAND_EVACUATE:", "processCommandUI lost the native Evacuate case")
-expect_present(processing, "NEED_TARGET_POS", "processCommandUI lost the native target-position check")
-expect_present(ai, "void AIGroup::groupEvacuate( CommandSourceType cmdSource )", "AIGroup::groupEvacuate is not the native signature")
+expect_present(processing, "void ControlBar::evacuateSelection( Bool isAltHeld )", "processCommandUI lost the Evacuate handler")
+expect_present(ai, "void AIGroup::groupEvacuate( CommandSourceType cmdSource, const Coord3D *at )", "AIGroup::groupEvacuate lost its targeted-unload signature")
 expect_present(command, "GadgetButtonSetData( m_commandWindows[ i ], NULL );", "populateCommand does not clear a hidden slot")
 expect_present(header, "MAX_COMMANDS_PER_SET = 18", "MAX_COMMANDS_PER_SET is not 18")
-for index in range(1, 15):
+for index in range(1, 19):
     expect_present(wnd, "ButtonCommand%02d" % index, "ControlBar.wnd is missing ButtonCommand%02d" % index)
-expect_absent(wnd, "ButtonCommand15", "ControlBar.wnd has a fifteenth visible command window")
 
 # 5. Reforged-only factions keep their own content.
 def count(prefix, typ):
@@ -198,8 +199,8 @@ if count("Demo_", "commandbutton") < 5:
     fail("Demo command buttons were removed")
 if sum(1 for t, n in order if n.startswith("Chem_")) < 5:
     fail("Chem command buttons were removed")
-if sum(1 for t, n in order if "Turkiye" in n) < 24:
-    fail("Turkiye command content was removed")
+# Turkiye's command sets went with the army itself when upstream 5.x retired it
+# (CHANGELOG: "Turkiye is no longer a playable army"), so there is nothing to count.
 
 if failures:
     for message in failures:

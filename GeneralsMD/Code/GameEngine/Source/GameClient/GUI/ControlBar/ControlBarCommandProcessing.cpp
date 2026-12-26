@@ -34,6 +34,7 @@
 
 #include "Common/BuildAssistant.h"
 #include "Common/Money.h"
+#include "Common/OptionsCatalog.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/Science.h"
@@ -48,6 +49,7 @@
 #include "GameClient/Eva.h"
 #include "GameClient/GameClient.h"
 #include "GameClient/GadgetPushButton.h"
+#include "GameClient/GameText.h"
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/InGameUI.h"
@@ -228,8 +230,7 @@ CBCommandStatus ControlBar::processCommandTransitionUI( GameWindow *control, Gad
 //-------------------------------------------------------------------------------------------------
 /** A structure button pressed for `builder`: refused with the bar's message when the money, the
 	* queue or the cap says no, else the structure goes on the cursor with `source` (the builder's own
-	* drawable when NULL) as the one placing it.  The bar's GUI_COMMAND_DOZER_CONSTRUCT and the
-	* sidebar's structure cameos both come here. */
+	* drawable when NULL) as the one placing it.  The bar's GUI_COMMAND_DOZER_CONSTRUCT comes here. */
 //-------------------------------------------------------------------------------------------------
 void ControlBar::startStructurePlacement( const CommandButton *button, Object *builder, Drawable *source )
 {
@@ -267,6 +268,39 @@ void ControlBar::startStructurePlacement( const CommandButton *button, Object *b
 
 	// tell the UI that we want to build something so we get a building at the cursor
 	TheInGameUI->placeBuildAvailable( whatToBuild, source );
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The Evacuate button, or its key.  A vehicle transport asks where, Command_EvacuateAt's cursor takes
+	* the spot and the transport drives or flies there and unloads (AIGroup::groupEvacuate), or it empties
+	* where it stands, as a building always does.  Options > Controls > Evacuate says which and Alt does
+	* the other.  A second press while the spot is still being asked for empties it on the spot. */
+//-------------------------------------------------------------------------------------------------
+void ControlBar::evacuateSelection( Bool isAltHeld )
+{
+	const Bool asksWhere = ( TheGlobalData->m_evacuateOrder == EVACUATE_ASKS_WHERE ) != isAltHeld;
+	const CommandButton *evacuateAt = asksWhere ? findCommandButton( "Command_EvacuateAt" ) : NULL;
+	if( evacuateAt && TheInGameUI->getGUICommand() != evacuateAt )
+	{
+		const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
+		for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )
+		{
+			const Object *transport = (*it)->getObject();
+			if( transport && AIGroup::unloadsWhereSent( transport ) )
+			{
+				TheInGameUI->setGUICommand( evacuateAt );
+				return;
+			}
+		}
+	}
+
+	// Cancel GUI command mode.
+	TheInGameUI->setGUICommand( NULL );
+	pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_EVACUATE );
+	// shift: unload where its list ends, after the moves before it
+	if( TheInGameUI->isInWaypointMode() )
+		TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
+	TheMessageStream->appendMessage( GameMessage::MSG_EVACUATE );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1028,17 +1062,7 @@ CBCommandStatus ControlBar::processCommandUI( GameWindow *control,
 		//---------------------------------------------------------------------------------------------
 		case GUI_COMMAND_EVACUATE:
 		{
-			// Cancel GUI command mode.
-			TheInGameUI->setGUICommand( NULL );
-
-			if( BitTest( commandButton->getOptions(), NEED_TARGET_POS ) == FALSE )
-			{
-				pickAndPlayUnitVoiceResponse( TheInGameUI->getAllSelectedDrawables(), GameMessage::MSG_EVACUATE );
-				// shift: unload where its list ends, after the moves before it
-				if( TheInGameUI->isInWaypointMode() )
-					TheInGameUI->markNextOrderQueued( ORDER_QUEUE_APPEND );
-				TheMessageStream->appendMessage( GameMessage::MSG_EVACUATE );
-			}
+			evacuateSelection( TheKeyboard->isAlt() );
 			break;
 		}  // end evacuate
 
@@ -1240,10 +1264,18 @@ Bool ControlBar::selectionRepeatsUnit( const ThingTemplate *thing )
 //-------------------------------------------------------------------------------------------------
 /** Ctrl+Alt on a build button: every selected factory of ours that can make the unit builds it on
 	* repeat, or, when any of them already does, every one of them stops.  One message per factory
-	* with the state named outright, so a mixed selection comes out all on or all off. */
+	* with the state named outright, so a mixed selection comes out all on or all off.  A match whose
+	* host turned Unit Repeat off says so instead. */
 //-------------------------------------------------------------------------------------------------
 void ControlBar::toggleRepeatUnit( const ThingTemplate *thing )
 {
+	if( !TheGameLogic->isUnitRepeat() )
+	{
+		TheInGameUI->message( TheGameText->fetch( "GUI:LobbyChangeToggle" ), TheGameText->fetch( "GUI:UnitRepeat" ).str(),
+			TheGameText->fetch( "GUI:LobbyOptionOff" ).str() );
+		return;
+	}
+
 	const Bool on = !selectionRepeatsUnit( thing );
 	const DrawableList *selected = TheInGameUI->getAllSelectedDrawables();
 	for( DrawableListCIt it = selected->begin(); it != selected->end(); ++it )

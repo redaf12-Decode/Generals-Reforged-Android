@@ -9,6 +9,7 @@
 #include "GlesPrimitiveOrder.h"
 #include "GlesDiagnostics.h"
 #include "GlesDevicePolicy.h"
+#include "Platform/RenderFowDiagnostics.h"
 #include "GlesPixelBlockPolicy.h"
 #include "GlesTexture.h"
 #include "PosixD3D9Caps.h"
@@ -17,6 +18,7 @@
 #include "PosixResources9.h"
 #include "SdlConstants.h"
 #include "SdlDevice/Common/SdlSurfaceEvents.h"
+#include "Common/FramePacer.h"             // the present's block, reported so the cap does not wait on top of VSync
 #include "engineshader.h"
 
 #include <SDL3/SDL.h>
@@ -25,6 +27,7 @@
 #define GL_SCISSOR_BOX 0x0C10
 #endif
 
+#include <algorithm>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -267,11 +270,6 @@ GlesDevice9::GlesDevice9(PosixDirect3D9 *adapter, RenderWindow window, const D3D
         LastProgramLinkMs(0.0),
         FrameCpuStart(0.0),
         LastSwapEnd(0.0),
-        PacedSwapEnd(0.0),
-        PacedMilliseconds(0.0),
-        PacedPresents(0),
-        PacedNotes(0),
-        LastPaceMs(0.0),
         SessionDrawMs(0.0),
         SessionTextureMs(0.0),
         SessionProgramMs(0.0),
@@ -657,8 +655,6 @@ GlesDevice9::~GlesDevice9()
                         "state_constants=%.1f) engine_render=%.1f ms logic=%.1f ms slow_frames=%u\n",
                         SessionDrawMs, SessionTextureMs, SessionProgramMs, SessionConstantMs,
                         CpuMillisecondsTotal - SessionDrawMs, SessionLogicMs, SlowFrames);
-                fprintf(stderr, "GlesDevice9: GLES session pacing presents_waited=%u waited=%.1f ms\n",
-                        PacedPresents, PacedMilliseconds);
                 fprintf(stderr, "GlesDevice9: GLES session draw_path vertex=%.1f ms index=%.1f ms call=%.1f ms\n",
                         SessionVertexMs, SessionIndexMs, SessionCallMs);
                 fprintf(stderr, "GlesDevice9: GLES session stream_ring enabled=%d vertex_bytes=%llu writes=%llu "
@@ -860,48 +856,10 @@ void GlesDevice9::Build_Reported(void *user, const char *key, double generate_ms
 // own CPU work between draws, locks, CPU-side vertex/shadow builds), and the GLES draw path itself
 // with its program, state/constant and texture shares.  This is what tells a GLES cost from an
 // engine cost on the device, without ZH_GLES_PROFILE.
-// The presentation cap: the logic ticks at 30 Hz (LOGICFRAMES_PER_SECOND) and smooth motion draws
-// the units between its last two ticks, so a picture every 1/60 s already shows every unit move at
-// 60 Hz.  Without a cap, vsync on a 90/120/144 Hz panel lets the renderer draw two pictures per
-// 60 Hz step: twice the GPU and CPU render work and heat for no more motion than 60 Hz carries.
-// The wait ends a little before the 60 Hz step so the swap still meets the vblank it is aimed at.
-// ZH_GLES_FPS_CAP sets the rate (0 turns the cap off).  Returns the milliseconds waited.
-double GlesDevice9::Pace_Present()
-{
-        static const int cap = []() {
-                const char *value = getenv("ZH_GLES_FPS_CAP");
-                if (value == NULL || *value == 0) {
-                        return 60;
-                }
-                const long parsed = strtol(value, NULL, 10);
-                return parsed <= 0 ? 0 : (int)std::min(parsed, 1000L);
-        }();
-        if (cap <= 0 || PacedSwapEnd <= 0.0) {
-                return 0.0;
-        }
-        if (PacedNotes == 0) {
-                ++PacedNotes;
-                Gles_Log("GlesDevice9: present paced to %d Hz (logic %d Hz, units blended between ticks); "
-                        "ZH_GLES_FPS_CAP=0 turns it off\n", cap, 30);
-        }
-        const double period = 1.0 / (double)cap;
-        // 1.5 ms early: the swap's own vsync wait lands the picture on the step's vblank.
-        const double deadline = PacedSwapEnd + period - 0.0015;
-        const double start = now_seconds();
-        if (start >= deadline) {
-                return 0.0;
-        }
-        SDL_DelayPrecise((Uint64)((deadline - start) * 1e9));
-        const double waited = (now_seconds() - start) * 1000.0;
-        PacedMilliseconds += waited;
-        ++PacedPresents;
-        return waited;
-}
-
 void GlesDevice9::Report_Slow_Frame(double cpu_ms, double swap_ms, double swap_end)
 {
         const double wall = LastSwapEnd > 0.0 ? (swap_end - LastSwapEnd) * 1000.0 : 0.0;
-        const double logic = wall - cpu_ms - swap_ms - LastPaceMs;
+        const double logic = wall - cpu_ms - swap_ms;
         const unsigned uploaded = Resources != NULL ? Resources->Textures_Uploaded() : 0;
         const unsigned textureUploads = uploaded - LastTexturesUploaded;
         LastTexturesUploaded = uploaded;
@@ -2606,6 +2564,10 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
         // needed an upload took unit 0 away from stage 0, so a draw with two new textures sampled the
         // later one twice.
         StageBindings.Clear();
+        // One lane per fixed-function stage: 1 when the stage's texture was written by a framebuffer.
+        // Such a texture's rows are GL-ordered (v=0 at the bottom), while the engine samples every
+        // texture with D3D9's v=0 at the top, so the vertex program flips V for that stage.
+        float stageVFlip[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
         for (unsigned stage = 0; stage < GlesProgram::MAXIMUM_SAMPLERS; ++stage) {
                 const GLint location = program.SamplerLocation[stage];
                 if (location < 0) {
@@ -2729,6 +2691,17 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                                 "opaque white)");
                 }
                 name = Gles_Sampled_Texture(name, enginePixel ? white : 0);
+                // The resource registry knows whether this texture's storage is framebuffer-written
+                // (Target_Content); a D3DUSAGE_RENDERTARGET texture that was never bound as a target
+                // was uploaded from a CPU image and is already top-ordered, so it must not be flipped.
+                if (stage < 4 && texture != NULL && texture->GetType() == D3DRTYPE_TEXTURE) {
+                        PosixTexture9 *posix = static_cast<PosixTexture9 *>(
+                                static_cast<IDirect3DTexture9 *>(texture));
+                        if (posix->levelCount() != 0 && (posix->usage() & D3DUSAGE_RENDERTARGET) != 0
+                                && Resources->Target_Content(posix->level(0))) {
+                                stageVFlip[stage] = 1.0f;
+                        }
+                }
                 if (!cacheHit) {
                         cached.Texture = texture;
                         cached.EnginePixel = enginePixel;
@@ -2758,6 +2731,20 @@ bool GlesDevice9::Bind_Textures(const GlesProgram &program, std::string &refusal
                         }
                 }
                 StageBindings.Set((GLint)stage, name, parameters);
+        }
+        // The flip is program state, so it is uploaded only when the mask changes: ordinary draws
+        // leave it at zero and pay nothing, and a render-target draw pays one glUniform4fv.
+        if (program.StageVFlipLocation >= 0) {
+                unsigned mask = 0;
+                for (unsigned stage = 0; stage < 4; ++stage) {
+                        if (stageVFlip[stage] != 0.0f) {
+                                mask |= 1u << stage;
+                        }
+                }
+                if (program.StageVFlipValue != mask) {
+                        Gl.Api().Uniform4fv(program.StageVFlipLocation, 4, stageVFlip);
+                        program.StageVFlipValue = mask;
+                }
         }
         // Phase B: the units, now that nothing can upload over them.
         Device_Texture_Units units(State);
@@ -2792,6 +2779,14 @@ void GlesDevice9::Report_Context_Ready(const char *how)
 
 void GlesDevice9::Refuse(const std::string &reason)
 {
+        RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+        if (fow.Active) {
+                ++fow.Refused;
+                if (!fow.DrawLogged) {
+                        fow.DrawLogged = true;
+                        fprintf(stderr, "[GX-FOW] GLES shroud draw refused: %s\n", reason.c_str());
+                }
+        }
         Refuse_Draw(reason);
         ++Refusals[reason];
         Milestones.Refused();
@@ -3702,6 +3697,27 @@ RenderResult GlesDevice9::Gpu_Draw_Body(const DrawCall &call)
         if (call.Indexed) {
                 ++FrameWork.IndexedDraws;
         }
+        {
+                RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+                if (fow.Active) {
+                        ++fow.Submitted;
+                        if (!fow.DrawLogged) {
+                                fow.DrawLogged = true;
+                                fow.UploadsAtDraw = Resources != NULL ? Resources->Textures_Uploaded() : 0;
+                                fow.Program = (unsigned)program.Program;
+                                fow.TextureBound = Textures[0] != NULL;
+                                fow.ZFunc = RenderStates[D3DRS_ZFUNC];
+                                fow.AlphaBlend = RenderStates[D3DRS_ALPHABLENDENABLE];
+                                fow.SrcBlend = RenderStates[D3DRS_SRCBLEND];
+                                fow.DestBlend = RenderStates[D3DRS_DESTBLEND];
+                                fprintf(stderr, "[GX-FOW] GLES shroud draw submitted program=%u texture_bound=%d "
+                                        "zfunc=%u blend=%u src=%u dst=%u uploads=%u requested=%u submitted=%u refused=%u\n",
+                                        fow.Program, fow.TextureBound ? 1 : 0, fow.ZFunc, fow.AlphaBlend,
+                                        fow.SrcBlend, fow.DestBlend, fow.UploadsAtDraw, fow.Requested,
+                                        fow.Submitted, fow.Refused);
+                        }
+                }
+        }
         return D3D_OK;
 }
 
@@ -4218,8 +4234,15 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         ++PresentCount;
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
-        const double paceMilliseconds = Pace_Present();
-        Gl.Swap();
+        const double swapCallStart = now_seconds();
+        const bool swapped = Gl.Swap();
+        // How long the swap itself blocked: for GLES with VSync on that is the wait for the display, and it is
+        // what tells the engine's pacer the display, not the cap, paces this picture (Common/FramePacer.h).
+        if (swapped) {
+                FramePacer_NotePresent(std::max(0.0, (now_seconds() - swapCallStart) * 1000.0));
+        } else {
+                FramePacer_NoteNoPresent();
+        }
         // The swap returned.  This is the furthest the device can see: it says the picture was
         // handed to the display, not that the display is showing it, and the sample says whether
         // what was handed over had anything but black in it.
@@ -4245,10 +4268,7 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                 }
         }
         const double swapEnd = now_seconds();
-        // The pacer's wait is not swap cost: it is taken out so the swap span stays the driver's.
-        const double swapMilliseconds = std::max(0.0, (swapEnd - swapStart) * 1000.0 - paceMilliseconds);
-        PacedSwapEnd = swapEnd;
-        LastPaceMs = paceMilliseconds;
+        const double swapMilliseconds = std::max(0.0, (swapEnd - swapStart) * 1000.0);
 
         // Session totals, always on and two additions per frame: the same two wall-clock spans the
         // profiler takes, kept so the shutdown line can name them without ZH_GLES_PROFILE.

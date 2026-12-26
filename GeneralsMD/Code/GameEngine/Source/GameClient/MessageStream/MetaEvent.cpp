@@ -494,7 +494,7 @@ static const char * findGameMessageNameByType(GameMessage::Type type)
 	* the same: shift on top of it queues the circle, so pressing shift must neither end the hold nor
 	* stop it from starting.  So are the camera's rotate keys: shift held over them flips the 45 degree
 	* steps (InGameUI::update), and a key let go with shift down still has to end the turn.  The
-	* waypoint key (Z under Red Alert) is a hold like Force Attack's: shift queues the points. */
+	* second waypoint key is a hold like Force Attack's: shift queues the points. */
 //-------------------------------------------------------------------------------------------------
 static Bool metaIgnoresShift(const MetaMapRec *map)
 {
@@ -516,7 +516,7 @@ static Bool isCameraRotateMeta( GameMessage::Type meta )
 
 //-------------------------------------------------------------------------------------------------
 /** The modifiers a record does not care about.  Shift as above, and Ctrl for the camera's rotate
-	* keys: Ctrl held snaps the turn to 45 degrees (View_cameraTurnSnaps, GitHub #292), so Ctrl must
+	* keys: Ctrl held snaps the turn to 45 degrees (GitHub #292), so Ctrl must
 	* neither stop the key from starting the turn nor, let go of or pressed late, from ending it.  A
 	* player who bound something else to Ctrl and the same key keeps it: then the rotate record wants
 	* Ctrl as it is written. */
@@ -666,8 +666,8 @@ GameMessageDisposition MetaEventTranslator::translateGameMessage(const GameMessa
 			}
 		}
 
-		// P pauses and resumes a replay ahead of every record: the Red Alert keys give P to select all,
-		// and nobody selects anything in a replay
+		// P pauses and resumes a replay ahead of every record: a player may give P to select all, and
+		// nobody selects anything in a replay
 		const Bool replayPause = !isModifierKey && key == MK_P && newModState == NONE &&
 			TheGameLogic->isInReplayGame() && ( keyState & KEY_STATE_DOWN ) && !( keyState & KEY_STATE_AUTOREPEAT );
 		if( replayPause )
@@ -1024,6 +1024,54 @@ MetaMapRec *MetaMap::getMetaMapRec(GameMessage::Type t)
 	return m;
 }
 
+// The fork's own commands no language's CommandMap.ini knows, on a key the shipped files leave free.
+static const struct DefaultChord { GameMessage::Type meta; MappableKeyType key; MappableKeyModState mods; } DEFAULTS[] =
+{
+	{ GameMessage::MSG_META_TOGGLE_RADAR_COLORS, MK_F11, NONE },
+	// Key Grid's deck between the commands and the chosen squad's build tray, in every scheme so the
+	// Grid Keys box clear still has it; Ctrl+Tab, which no shipped file binds (Tab is diplomacy)
+	{ GameMessage::MSG_META_TOGGLE_KEY_GRID_TRAY, MK_TAB, CTRL },
+	// the smoke signals on Alt with Z, X and C, which Hotkeys_commandRows shows as the game's own:
+	// without these a game run with no launcher-written file had the signals on no key at all
+	{ GameMessage::MSG_META_SIGNAL_ATTACK, MK_Z, ALT },
+	{ GameMessage::MSG_META_SIGNAL_DEFEND, MK_X, ALT },
+	{ GameMessage::MSG_META_SIGNAL_ATTENTION, MK_C, ALT },
+	// the bar's three command tabs, Q W E being the grid's top row and free under Ctrl
+	{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS, MK_Q, CTRL },
+	{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND, MK_W, CTRL },
+	{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT, MK_E, CTRL },
+	// Ctrl+V gets the men in, V (Evacuate) lets them out
+	{ GameMessage::MSG_META_AUTO_GARRISON, MK_V, CTRL },
+	// the observer HUD on Alt, in their own space: a player's command on the same chord takes nothing
+	{ GameMessage::MSG_META_OBSERVER_CAMERA_FREE, MK_F, ALT },
+	{ GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW, MK_G, ALT },
+	{ GameMessage::MSG_META_OBSERVER_CAMERA_DIRECTOR, MK_D, ALT },
+	{ GameMessage::MSG_META_OBSERVER_VISION_ALL, MK_A, ALT },
+	{ GameMessage::MSG_META_OBSERVER_VISION_TEAM, MK_T, ALT },
+	{ GameMessage::MSG_META_OBSERVER_VISION_PLAYER, MK_P, ALT },
+	{ GameMessage::MSG_META_OBSERVER_TOGGLE_RADAR, MK_1, ALT },
+	{ GameMessage::MSG_META_OBSERVER_TOGGLE_BOARD, MK_2, ALT },
+	{ GameMessage::MSG_META_OBSERVER_TOGGLE_DOSSIER, MK_3, ALT },
+	{ GameMessage::MSG_META_OBSERVER_TOGGLE_HUD, MK_0, ALT },
+	{ GameMessage::MSG_META_OBSERVER_NEXT_SEAT, MK_RIGHT, ALT },
+	{ GameMessage::MSG_META_OBSERVER_PREV_SEAT, MK_LEFT, ALT },
+	{ GameMessage::MSG_META_OBSERVER_NEXT_STAT, MK_DOWN, ALT },
+	{ GameMessage::MSG_META_OBSERVER_PREV_STAT, MK_UP, ALT },
+	{ GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS, MK_S, ALT },
+	{ GameMessage::MSG_META_OBSERVER_VISION_CYCLE, MK_V, ALT },
+};
+
+/// Another command of the same space, the players' or the watchers', sits on this default's chord.
+static Bool isChordTaken( const MetaMapRec *records, const DefaultChord &wanted )
+{
+	const Bool observer = isObserverMeta( wanted.meta );
+	for( const MetaMapRec *map = records; map; map = map->m_next )
+		if( map->m_meta != wanted.meta && isObserverMeta( map->m_meta ) == observer &&
+				map->m_key == wanted.key && map->m_modState == wanted.mods && map->m_usableIn != COMMANDUSABLE_NONE )
+			return TRUE;
+	return FALSE;
+}
+
 //-------------------------------------------------------------------------------------------------
 void MetaMap::keepArrowsForCamera()
 {
@@ -1037,54 +1085,13 @@ void MetaMap::keepArrowsForCamera()
 		}
 	}
 
-	// The fork's own commands no language's CommandMap.ini knows, on a key the shipped files leave
-	// free, unless the language file already binds the command or gives that key to something else.
-	// Hotkeys.ini is read after this, so a player's own key for either stands.
-	static const struct { GameMessage::Type meta; MappableKeyType key; MappableKeyModState mods; } DEFAULTS[] =
-	{
-		{ GameMessage::MSG_META_TOGGLE_RADAR_COLORS, MK_F11, NONE },
-		// Key Grid's deck between the commands and the chosen squad's build tray, in every scheme so the
-		// Grid Keys box clear still has it; Ctrl+Tab, which no shipped file binds (Tab is diplomacy)
-		{ GameMessage::MSG_META_TOGGLE_KEY_GRID_TRAY, MK_TAB, CTRL },
-		// the smoke signals on Alt with Z, X and C, which Hotkeys_commandRows shows as the game's own:
-		// without these a game run with no launcher-written file had the signals on no key at all, and
-		// the signal keys' tooltips named none
-		{ GameMessage::MSG_META_SIGNAL_ATTACK, MK_Z, ALT },
-		{ GameMessage::MSG_META_SIGNAL_DEFEND, MK_X, ALT },
-		{ GameMessage::MSG_META_SIGNAL_ATTENTION, MK_C, ALT },
-		// the bar's three command tabs, Q W E being the grid's top row and free under Ctrl
-		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS, MK_Q, CTRL },
-		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_GROUND, MK_W, CTRL },
-		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT, MK_E, CTRL },
-		// and the sidebar's fourth tab, R beside them
-		{ GameMessage::MSG_META_TOGGLE_COMMAND_TAB_DEFENSE, MK_R, CTRL },
-		// the observer HUD on Alt, in their own space: a player's command on the same chord takes nothing
-		{ GameMessage::MSG_META_OBSERVER_CAMERA_FREE, MK_F, ALT },
-		{ GameMessage::MSG_META_OBSERVER_CAMERA_FOLLOW, MK_G, ALT },
-		{ GameMessage::MSG_META_OBSERVER_CAMERA_DIRECTOR, MK_D, ALT },
-		{ GameMessage::MSG_META_OBSERVER_VISION_ALL, MK_A, ALT },
-		{ GameMessage::MSG_META_OBSERVER_VISION_TEAM, MK_T, ALT },
-		{ GameMessage::MSG_META_OBSERVER_VISION_PLAYER, MK_P, ALT },
-		{ GameMessage::MSG_META_OBSERVER_TOGGLE_RADAR, MK_1, ALT },
-		{ GameMessage::MSG_META_OBSERVER_TOGGLE_BOARD, MK_2, ALT },
-		{ GameMessage::MSG_META_OBSERVER_TOGGLE_DOSSIER, MK_3, ALT },
-		{ GameMessage::MSG_META_OBSERVER_TOGGLE_HUD, MK_0, ALT },
-		{ GameMessage::MSG_META_OBSERVER_NEXT_SEAT, MK_RIGHT, ALT },
-		{ GameMessage::MSG_META_OBSERVER_PREV_SEAT, MK_LEFT, ALT },
-		{ GameMessage::MSG_META_OBSERVER_NEXT_STAT, MK_DOWN, ALT },
-		{ GameMessage::MSG_META_OBSERVER_PREV_STAT, MK_UP, ALT },
-		{ GameMessage::MSG_META_OBSERVER_TOGGLE_STANDINGS, MK_S, ALT },
-		{ GameMessage::MSG_META_OBSERVER_VISION_CYCLE, MK_V, ALT },
-	};
+	// The defaults go on unless the language file already binds the command or gives its key to
+	// something else.  Hotkeys.ini is read after this, so a player's own key for either stands.
 	for( size_t each = 0; each < sizeof( DEFAULTS ) / sizeof( DEFAULTS[ 0 ] ); ++each )
 	{
-		// a chord is taken only by a command of the same space, the players' or the watchers'
-		const Bool observer = isObserverMeta( DEFAULTS[ each ].meta );
-		Bool taken = FALSE;
+		Bool taken = isChordTaken( m_metaMaps, DEFAULTS[ each ] );
 		for( const MetaMapRec *map = m_metaMaps; map && !taken; map = map->m_next )
-			taken = map->m_meta == DEFAULTS[ each ].meta ||
-				( isObserverMeta( map->m_meta ) == observer &&
-					map->m_key == DEFAULTS[ each ].key && map->m_modState == DEFAULTS[ each ].mods && map->m_usableIn != COMMANDUSABLE_NONE );
+			taken = map->m_meta == DEFAULTS[ each ].meta;
 		if( taken )
 			continue;
 		MetaMapRec *rec = getMetaMapRec( DEFAULTS[ each ].meta );
@@ -1092,6 +1099,25 @@ void MetaMap::keepArrowsForCamera()
 		rec->m_modState = DEFAULTS[ each ].mods;
 		rec->m_usableIn = COMMANDUSABLE_GAME;
 		rec->m_category = CATEGORY_INTERFACE;
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void MetaMap::yieldDefaultsToPlayer()
+{
+	for( size_t each = 0; each < sizeof( DEFAULTS ) / sizeof( DEFAULTS[ 0 ] ); ++each )
+	{
+		const DefaultChord &chord = DEFAULTS[ each ];
+		if( !isChordTaken( m_metaMaps, chord ) )
+			continue;
+		for( MetaMapRec *map = m_metaMaps; map; map = map->m_next )
+		{
+			if( map->m_meta != chord.meta || map->m_key != chord.key || map->m_modState != chord.mods )
+				continue;
+			DEBUG_LOG(( "HOTKEYS: %s gives its key to the player's own command\n", findGameMessageNameByType( map->m_meta ) ));
+			map->m_key = MK_NONE;
+			map->m_usableIn = COMMANDUSABLE_NONE;
+		}
 	}
 }
 

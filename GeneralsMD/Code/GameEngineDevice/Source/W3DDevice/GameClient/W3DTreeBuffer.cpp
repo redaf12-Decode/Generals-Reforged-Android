@@ -72,6 +72,7 @@ enum
 #include "W3DDevice/GameClient/BaseHeightMap.h"
 #include "Common/FileSystem.h" 
 #include "Common/file.h"
+#include "Common/JobSystem.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -84,6 +85,7 @@ enum
 #include "GameClient/ClientRandomValue.h"
 #include "GameClient/GameClient.h"		// logic-frame gate for the sway phase
 #include "GameClient/FXList.h"
+#include "GameClient/ParticleSys.h"
 #include "GameClient/ObserverCamera.h"
 #include "W3DDevice/GameClient/TerrainTex.h"
 #include "W3DDevice/GameClient/HeightMap.h"
@@ -137,6 +139,39 @@ W3DTreeBuffer::W3DTreeTextureClass::W3DTreeTextureClass(unsigned width, unsigned
 	TextureClass(width, height, 
 		WW3D_FORMAT_A8R8G8B8, MIP_LEVELS_ALL )
 {
+}
+
+// Classify each mesh once while the CPU still has the top mip of the atlas.
+// Tree instances reuse the mask on refills, including live option changes.
+static void markLeafCards(TTreeType &tree, const D3DLOCKED_RECT &atlas, int width, int height)
+{
+	using namespace FoliagePlacement;
+	tree.m_leafMask.clear();
+	if (!tree.m_mesh || tree.m_tileWidth <= 0 || nameHas(tree.m_data->m_modelName.str(), "bush")) return;
+	const int size = tree.m_tileWidth*TILE_PIXEL_EXTENT / (tree.m_halfTile ? 2 : 1);
+	const int x = tree.m_textureOrigin.x, y = tree.m_textureOrigin.y + (tree.m_halfTile ? TILE_PIXEL_EXTENT/2 : 0);
+	if (x < 0 || y < 0 || x+size > width || y+size > height) return;
+	auto *model = tree.m_mesh->Peek_Model();
+	const Vector3 *vertices = model->Get_Vertex_Array();
+	const Vector2 *uv = model->Get_UV_Array_By_Index(0);
+	const TriIndex *tris = model->Get_Polygon_Array();
+	if (!vertices || !uv || !tris) return;
+	tree.m_leafMask.resize(model->Get_Vertex_Count(),0);
+	const auto corner = [&](unsigned i) -> Leaves::Corner {
+		return {WWMath::Clamp(uv[i].U,0.f,1.f),WWMath::Clamp(uv[i].V,0.f,1.f),
+			(vertices[i].Z-tree.m_minZ)*tree.m_invHeight};
+	};
+	const auto gap = [&](float u,float v) {
+		if (!(u >= 0.f && u <= 1.f && v >= 0.f && v <= 1.f)) return false;
+		const int px = x+(int)(.5f+u*(size-1)), py = y+(int)(.5f+v*(size-1));
+		return ((const unsigned char*)atlas.pBits)[py*atlas.Pitch+px*4+3] < 112;
+	};
+	for (int i=0; i<model->Get_Polygon_Count(); ++i) {
+		const unsigned a=tris[i].I, b=tris[i].J, c=tris[i].K;
+		if (a>=tree.m_leafMask.size() || b>=tree.m_leafMask.size() || c>=tree.m_leafMask.size()) continue;
+		if (Leaves::cutout(corner(a),corner(b),corner(c),gap))
+			tree.m_leafMask[a]=tree.m_leafMask[b]=tree.m_leafMask[c]=1;
+	}
 }
 
 //=============================================================================
@@ -194,7 +229,7 @@ int W3DTreeBuffer::W3DTreeTextureClass::update(W3DTreeBuffer *buffer)
 				pBGR += (tilePixelExtent-(1+j))*TILE_BYTES_PER_PIXEL*tilePixelExtent; // invert to match.
 				Int row = position.y+j;
 				UnsignedByte *pBGRA = ((UnsignedByte*)locked_rect.pBits) +
-							(row)*surface_desc.Width*pixelBytes;
+							row*locked_rect.Pitch;
 
 				Int column = position.x;
 				pBGRA += column*pixelBytes;
@@ -207,6 +242,10 @@ int W3DTreeBuffer::W3DTreeTextureClass::update(W3DTreeBuffer *buffer)
 			}
 		}
 
+		// The tile data goes away after upload. Inspect it once now so even a
+		// mid-match toggle can reuse the mask without a GPU readback.
+		for (int type=0; type<buffer->m_numTreeTypes; ++type)
+			markLeafCards(buffer->m_treeTypes[type],locked_rect,surface_desc.Width,surface_desc.Height);
 	}
 	DX8_ErrorCode(surface_level->UnlockRect());
 	surface_level->Release();
@@ -430,7 +469,8 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 	const Bool castsSilhouette = treeSilhouetteShadows(m_dwTreeVertexShader) && treeShadowStretch(stretchX, stretchY);
 	/* The sun pass culls every frame, and with the camera still the answer is the same flags, the same
 		 keys and the same count as last time: every input is in the key, and every change to a tree's
-		 bounds or type comes through m_anythingChanged or a new tree, which drop it. */
+		 bounds comes through m_anythingChanged or a new tree, which drop it.  A felled tree that has sunk
+		 is taken out of the buffer on its own and stays counted until the next cull. */
 	if (sunCamera) {
 		static_assert(sizeof(PlaneClass) == 4*sizeof(Real), "the key copies the frustum planes as floats");
 		Real key[SUN_CULL_KEY];
@@ -451,50 +491,88 @@ void W3DTreeBuffer::cull(const CameraClass * camera, const CameraClass *sunCamer
 		m_sunCullValid = FALSE;
 	}
 	m_movedSinceCull = FALSE;
-	/* The sun's box holds trees the screen does not, and they go into the same buffers the screen
-		 draws from.  The fill takes trees in index order and stops at MAX_BUFFERS, so a box over dense
-		 woodland (the freecam's is the whole map) would push trees in plain view out.  The screen's own
-		 trees are counted first and the box only adds what the room left over holds.
+	/* Each tree is on the screen, in the sun's box alone (one shared buffer serves both views, and a tree
+		 outside the screen can still cast onto it), near one of them, or neither.  The buffers hold the
+		 near ones too, so a camera on the move refills them once every REFILL_MARGIN it travels: a fill
+		 with every tree of a wooded map in it is a quarter of a million vertices, and it ran on every
+		 frame the view moved.  Nothing is refilled while every tree the two views want is in already,
+		 unless the buffers hold far more than they do (the camera has come back down). */
+	const Real REFILL_MARGIN = 150.0f;
+	const Int MOST_SPARE_TREES = 500;
+	enum TreeNeed { NEED_NONE, NEED_NEAR, NEED_SUN, NEED_SCREEN };
+	UnsignedByte need[MAX_TREES];
+	/* In dense woods the sun's box wants more trees than the buffers hold.  A tree that comes into the box
+		 then only takes the room of another, so it waits until the camera has gone somewhere: one shaken by
+		 explosions swung the box to and fro, and a battle filled the buffers again on every other picture.
+		 A tree on the screen that found no room waits the same way. */
+	const Real CAMERA_HAS_MOVED = 50.0f;
+	const Real COS_CAMERA_HAS_TURNED = 0.98f;	// 11 degrees, which swings the view as far at 250 units
+	const Bool cameraWentSomewhere =
+		(camera_matrix.Get_Translation() - m_lastFillCamera.Get_Translation()).Length2() > sqr(CAMERA_HAS_MOVED)
+		|| Vector3::Dot_Product(camera_matrix.Get_Z_Vector(), m_lastFillCamera.Get_Z_Vector()) < COS_CAMERA_HAS_TURNED;
+	const Bool sunMayAsk = !m_lastFillLeftSomeOut || cameraWentSomewhere;
+	Int wanted = 0;
+	Int inBuffers = 0;
+	Bool refill = m_anythingChanged;
+	for (curTree=0; curTree<m_numTrees; curTree++) {
+		const TTree &tree = m_trees[curTree];
+		need[curTree] = NEED_NONE;
+		if (tree.treeType < 0 || m_treeTypes[tree.treeType].m_mesh == 0)
+			continue;
+		SphereClass bounds = cullBounds(tree);
+		if (!camera->Cull_Sphere(bounds) || (castsSilhouette && shadowCanReachView(camera->Get_Frustum(),
+				bounds, tree.location.Z, stretchX, stretchY)))
+			need[curTree] = NEED_SCREEN;
+		else if (sunCamera && !sunCamera->Cull_Sphere(bounds))
+			need[curTree] = NEED_SUN;
+		else {
+			bounds.Radius += REFILL_MARGIN;
+			if (!camera->Cull_Sphere(bounds) || (sunCamera && !sunCamera->Cull_Sphere(bounds)))
+				need[curTree] = NEED_NEAR;
+		}
+		wanted += need[curTree] != NEED_NONE;
+		inBuffers += tree.visible;
+		if (need[curTree] == NEED_SCREEN)
+			refill = refill || !tree.visible || (tree.bufferNdx < 0 && cameraWentSomewhere);
+		else if (need[curTree] == NEED_SUN)
+			refill = refill || (!tree.visible && sunMayAsk);
+	}
+	refill = refill || inBuffers > 2 * wanted + MOST_SPARE_TREES;
+
+	/* The fill takes trees in index order and stops at MAX_BUFFERS, so a box over dense woodland (the
+		 freecam's is the whole map) would push trees in plain view out.  The screen's own trees go in
+		 first, then the box's, then the near ones, each while the room left over holds them.
 		 ponytail: one whole buffer is kept spare for what each buffer's last break wastes; an exact
 		 packing would have to fill the screen's trees first, which the fill loop does not do. */
-	Int roomVertices = 0;
-	Int roomIndices = 0;
-	if (sunCamera) {
-		m_sunCasterTrees = 0;
-		roomVertices = (MAX_BUFFERS - 1) * MAX_TREE_VERTEX;
-		roomIndices = (MAX_BUFFERS - 1) * MAX_TREE_INDEX;
-		for (curTree=0; curTree<m_numTrees; curTree++) {
-			const Int type = m_trees[curTree].treeType;
-			if (type < 0 || m_treeTypes[type].m_mesh == 0)
-				continue;
-			const SphereClass bounds = cullBounds(m_trees[curTree]);
-			if (camera->Cull_Sphere(bounds) && !(castsSilhouette && shadowCanReachView(camera->Get_Frustum(),
-					bounds, m_trees[curTree].location.Z, stretchX, stretchY)))
-				continue;
-			roomVertices -= m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			roomIndices -= 3 * m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
-		}
-	}
-	for (curTree=0; curTree<m_numTrees; curTree++) {
-		Bool doKey = false;	// We calculate the key when a tree becomes visible.
-		const Int type = m_trees[curTree].treeType;
-		const SphereClass bounds = cullBounds(m_trees[curTree]);
-		Bool visible = !camera->Cull_Sphere(bounds);
-		if (!visible && castsSilhouette)
-			visible = shadowCanReachView(camera->Get_Frustum(), bounds, m_trees[curTree].location.Z,
-				stretchX, stretchY);
-		// Keep one shared buffer for both views. A tree outside the screen can still
-		// cast onto it; reculling to just the screen would also rebuild it twice a frame.
-		if (!visible && sunCamera && type >= 0 && m_treeTypes[type].m_mesh != 0
-			&& !sunCamera->Cull_Sphere(bounds)) {
-			const Int vertices = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			const Int indices = 3 * m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
-			if (vertices <= roomVertices && indices <= roomIndices) {
-				visible = TRUE;
+	if (refill) {
+		Int roomVertices = (MAX_BUFFERS - 1) * MAX_TREE_VERTEX;
+		Int roomIndices = (MAX_BUFFERS - 1) * MAX_TREE_INDEX;
+		m_lastFillLeftSomeOut = FALSE;
+		m_lastFillCamera = camera_matrix;
+		for (Int round=NEED_SCREEN; round>NEED_NONE; round--) {
+			for (curTree=0; curTree<m_numTrees; curTree++) {
+				if (need[curTree] != round)
+					continue;
+				MeshModelClass *model = m_treeTypes[m_trees[curTree].treeType].m_mesh->Peek_Model();
+				const Int vertices = model->Get_Vertex_Count();
+				const Int indices = 3 * model->Get_Polygon_Count();
+				if (round != NEED_SCREEN && (vertices > roomVertices || indices > roomIndices)) {
+					need[curTree] = NEED_NONE;
+					m_lastFillLeftSomeOut = TRUE;
+					continue;
+				}
 				roomVertices -= vertices;
 				roomIndices -= indices;
 			}
 		}
+	}
+
+	if (sunCamera)
+		m_sunCasterTrees = 0;
+	for (curTree=0; curTree<m_numTrees; curTree++) {
+		Bool doKey = false;	// We calculate the key when a tree becomes visible.
+		const Int type = m_trees[curTree].treeType;
+		const Bool visible = refill ? need[curTree] != NEED_NONE : m_trees[curTree].visible;
 		if (sunCamera && visible && type >= 0 && (m_treeTypes[type].m_doShadow || TheGlobalData->m_shadowsForProps))
 			++m_sunCasterTrees;	// what loadTreesInVertexAndIndexBuffers gives a shadow range
 		if (visible != m_trees[curTree].visible) {
@@ -676,6 +754,7 @@ void W3DTreeBuffer::updateTexture(void)
 				if (m_treeTypes[j].m_data->m_textureName.compareNoCase(m_treeTypes[i].m_data->m_textureName)==0) {					
 					m_treeTypes[i].m_firstTile = 0;
 					m_treeTypes[i].m_tileWidth = width;
+					m_treeTypes[i].m_halfTile = halfTile;
 					m_treeTypes[i].m_numTiles = 0;
 					texFound = true;
 					break;
@@ -824,8 +903,8 @@ void W3DTreeBuffer::setTextureLOD(Int lod)
 /** Calculates the diffuse lighting as affected by dynamic lighting. */
 //=============================================================================
 UnsignedInt W3DTreeBuffer::doLighting(const Vector3 *normal,  
-															const GlobalData::TerrainLighting	*objectLighting, 
-															const Vector3 *emissive, UnsignedInt vertDiffuse, Real scale) const
+															const GlobalData::TerrainLighting	*objectLighting, const Vector3 *lightRays,
+															const Vector3 *emissive, UnsignedInt vertDiffuse, Real &sunExposure) const
 {
 
 	Real shadeR, shadeG, shadeB;
@@ -836,22 +915,16 @@ UnsignedInt W3DTreeBuffer::doLighting(const Vector3 *normal,
 
 	Int i;
 	for	(i=0; i<MAX_GLOBAL_LIGHTS; i++) {
-		Vector3 lightDirection(objectLighting[i].lightPos.x, objectLighting[i].lightPos.y, objectLighting[i].lightPos.z);
-		lightDirection.Normalize();
-		Vector3 lightRay(-lightDirection.X, -lightDirection.Y, -lightDirection.Z);
-		shade = Vector3::Dot_Product(lightRay, *normal); 
+		shade = Vector3::Dot_Product(lightRays[i], *normal);
 
 		if (shade > 1.0) shade = 1.0;
 		if(shade < 0.0f) shade = 0.0f;
+		if (i == 0) sunExposure = shade;
 		shadeR += shade*objectLighting[i].diffuse.red;
 		shadeG += shade*objectLighting[i].diffuse.green;
 		shadeB += shade*objectLighting[i].diffuse.blue;	
 	}
 
-	shadeR *= scale;
-	shadeG *= scale;
-	shadeB *= scale;
-	
 	if (shadeR > 1.0) shadeR = 1.0;
 	if(shadeR < 0.0f) shadeR = 0.0f;
 	if (shadeG > 1.0) shadeG = 1.0;
@@ -877,7 +950,7 @@ UnsignedInt W3DTreeBuffer::doLighting(const Vector3 *normal,
 }
 
 //=============================================================================
-// W3DTreeBuffer::varietyScale, varietyColour
+// W3DTreeBuffer::varietyScale, varietyHeight
 //=============================================================================
 /** With GroundFoliage on, no two trees of a kind are the same: a size within 20% either way, up to
 12% brighter or darker and 10% warmer or cooler, hashed from where the tree stands.  Drawn only: the
@@ -923,20 +996,6 @@ SphereClass W3DTreeBuffer::cullBounds(const TTree &tree) const
 	grown.Radius = tree.bounds.Radius * 1.62f
 		+ sqrtf(0.04f * (offset.X * offset.X + offset.Y * offset.Y) + 0.2401f * offset.Z * offset.Z);
 	return grown;
-}
-
-UnsignedInt W3DTreeBuffer::varietyColour(const TTree &tree, UnsignedInt colour) const
-{
-	if (!m_varietyBaked) {
-		return colour;
-	}
-	const Int x = (Int)floorf(tree.location.X), y = (Int)floorf(tree.location.Y);
-	const Real bright = 0.88f + 0.24f * FoliagePlacement::unit(FoliagePlacement::hash(x, y, 0x2002));
-	const Real warm = 0.2f * (FoliagePlacement::unit(FoliagePlacement::hash(x, y, 0x2003)) - 0.5f);
-	const Real r = WWMath::Clamp(((colour >> 16) & 0xFF) * bright * (1.0f + warm), 0.0f, 255.0f);
-	const Real g = WWMath::Clamp(((colour >> 8) & 0xFF) * bright, 0.0f, 255.0f);
-	const Real b = WWMath::Clamp((colour & 0xFF) * bright * (1.0f - warm), 0.0f, 255.0f);
-	return (colour & 0xFF000000u) | (REAL_TO_UNSIGNEDINT(r) << 16) | (REAL_TO_UNSIGNEDINT(g) << 8) | REAL_TO_UNSIGNEDINT(b);
 }
 
 /** A tree on snow ground: the Terrain.ini class of the tile under it is one of the snow ones, or its
@@ -1016,6 +1075,10 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 	
 	m_anythingChanged = false;
 	m_varietyBaked = W3DGrassBuffer::wanted();
+	// the device that reads the baked bytes back, never Direct3D 9's retail Trees.vso: it keeps the
+	// leaves' packed alpha and would cut the crowns away
+	m_enhancedTreesBaked = TheGlobalData->m_enhancedTrees && W3DGrassBuffer::available();
+	m_leavesBaked = TheGlobalData->m_leafLightingMotion && W3DGrassBuffer::available();
 	Int curTree=0;
 	Int bNdx;
 	for (bNdx=0; bNdx<MAX_BUFFERS; ++bNdx) m_shadowRanges[bNdx].clear();
@@ -1028,7 +1091,6 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 	}
 	m_movedTrees.clear();
 	curTree = 0;
-	const GlobalData::TerrainLighting *objectLighting = TheGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay];
 	for (bNdx=0; bNdx<MAX_BUFFERS; bNdx++) {
 		m_curNumTreeVertices[bNdx] = 0;
 		m_curNumTreeIndices[bNdx] = 0;
@@ -1053,68 +1115,20 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				bNdx, vb!=NULL, ib!=NULL, m_numTrees-curTree));
 			continue;
 		}
-		// Add to the index buffer & vertex buffer.
-		Vector2 lookAtVector(m_cameraLookAtVector.X, m_cameraLookAtVector.Y);
-		lookAtVector.Normalize();
-		// We draw from back to front, so we put the indexes in the buffer 
-		// from back to front.
-		UnsignedShort *curIb = ib;
-
-		VertexFormatXYZNDUV1 *curVb = vb;
-
-
-
-		
+		// Give each tree its place in the buffers here, in index order; the job pool writes them after.
+		m_fills.clear();
 		for ( ;curTree<m_numTrees;curTree++) {
 			Int type = m_trees[curTree].treeType;
 			if (type<0) {
 				continue; // Deleted tree. [6/9/2003]
 			}
 			if (!m_trees[curTree].visible) continue;
-			Real scale = m_trees[curTree].scale * varietyScale(m_trees[curTree]);	// the drawn size only: tree.scale is saved
-			const Bool snowy = m_varietyBaked && standsOnSnow(m_trees[curTree]);
-			const Real treeTop = m_treeTypes[m_trees[curTree].treeType].m_bounds.Center.Z
-				+ m_treeTypes[m_trees[curTree].treeType].m_bounds.Radius;
-			Vector3 loc = m_trees[curTree].location;
-			Real theSin = m_trees[curTree].sin;
-			Real theCos = m_trees[curTree].cos;
-			if (type<0 || m_treeTypes[type].m_mesh == 0) {
+			if (m_treeTypes[type].m_mesh == 0) {
 				continue;
 			}
 
-			Bool doVertexLighting = true;
-
-	#if 0 // no dynamic lighting.
-			for (pDynamicLightsIterator->First(); !pDynamicLightsIterator->Is_Done(); pDynamicLightsIterator->Next())
-			{		
-				W3DDynamicLight *pLight = (W3DDynamicLight*)pDynamicLightsIterator->Peek_Obj();
-				if (!pLight->isEnabled()) {
-					continue; // he is turned off.
-				}
-				if (CollisionMath::Overlap_Test(m_trees[curTree].bounds, pLight->Get_Bounding_Sphere()) == CollisionMath::OUTSIDE) {
-					continue; // this tree is outside of the light's influence.
-				}
-				doVertexLighting = true;
-			}
-	#endif
-			Vector3 emissive(0.0f,0.0f,0.0f);
-			MaterialInfoClass * matInfo = m_treeTypes[type].m_mesh->Get_Material_Info();
-			if (matInfo) {
-				VertexMaterialClass *vertMat = matInfo->Peek_Vertex_Material(0);
-				if (vertMat) {
-					vertMat->Get_Emissive(&emissive);
-				}
-			}
-			REF_PTR_RELEASE(matInfo);
-
-
 			Int startVertex = m_curNumTreeVertices[bNdx];
-			Int i;
 			Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
-
-
-
 			// If we happen to have too many trees, stop.
 			if (m_curNumTreeVertices[bNdx]+numVertex+2>= MAX_TREE_VERTEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d vertices, tree %d of %d\n",
@@ -1122,7 +1136,6 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				break;
 			}
 			Int numIndex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Count();
-			const TriIndex *pPoly = m_treeTypes[type].m_mesh->Peek_Model()->Get_Polygon_Array();
 			if (m_curNumTreeIndices[bNdx]+3*numIndex+6 >= MAX_TREE_INDEX) {
 				DEBUG_LOG(("TREEBUDGET buffer %d full at %d indices, tree %d of %d\n",
 					bNdx, m_curNumTreeIndices[bNdx], curTree, m_numTrees));
@@ -1130,181 +1143,28 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 			}
 			m_trees[curTree].firstIndex = startVertex;
 			m_trees[curTree].bufferNdx = bNdx;
-
-			const Vector2*uvs=m_treeTypes[type].m_mesh->Peek_Model()->Get_UV_Array_By_Index(0);
-			
-			const Vector3*normals = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Normal_Array();
-			const unsigned *vecDiffuse = m_treeTypes[type].m_mesh->Peek_Model()->Get_Color_Array(0, false);
-
-			Int diffuse = 0;
-			if (normals == NULL) {
-				doVertexLighting = false;
-				Vector3 normal(0.0f,0.0f,1.0f);
-				diffuse = doLighting(&normal, objectLighting, &emissive, 0xFFFFFFFF, 1.0f);
-			}
-	/*
-	 *	
-			// If we are doing reduced resolution terrain, do reduced
-			// poly trees.
-			Bool doPanel = (TheGlobalData->m_useHalfHeightMap || TheGlobalData->m_stretchTerrain);
-
-			if (doPanel) {
-				if (m_trees[curTree].rotates) {
-					theSin = -lookAtVector.X;
-					theCos = lookAtVector.Y;
-				}
-				// panel start is index offset, there are 3 index per triangle.
-				if (m_trees[curTree].panelStart/3 + 2 > numIndex) {
-					continue; // not enought polygons for the offset.  jba.
-				}
-				for (j=0; j<6; j++) {
-					i = ((Int *)pPoly)[j+m_trees[curTree].panelStart];
-					if (m_curNumTreeVertices >= MAX_TREE_VERTEX) 
-						break;
-
-					// Update the uv values.  The W3D models each have their own texture, and 
-					// we use one texture with all images in one, so we have to change the uvs to 
-					// match.
-					Real U, V;
-					if (type==SHRUB) {
-						// shrub texture is tucked in the corner
-						U = ((512-64)+uvs[i].U*64.0f)/512.0f;
-						V = ((256-64)+uvs[i].V*64.0f)/256.0f;
-					} else if (type==FENCE) {
-						U = uvs[i].U*0.5f; 
-						V = 1.0f + uvs[i].V;		
-					} else {
-						U = typeOffset+uvs[i].U*0.5f; 
-						V = uvs[i].V;		
-					}
-
-					curVb->u1 = U;
-					curVb->v1 = V/2.0;
-					Vector3 vLoc;
-					vLoc.X = pVert[i].X*scale*theCos - pVert[i].Y*scale*theSin;
-					vLoc.Y = pVert[i].Y*scale*theCos + pVert[i].X*scale*theSin;
-
-					vLoc.X += loc.X;
-					vLoc.Y += loc.Y;
-					vLoc.Z = loc.Z + pVert[i].Z*scale; 
-
-					curVb->x = vLoc.X;
-					curVb->y = vLoc.Y;
-					curVb->z = vLoc.Z;	 
-					if (doVertexLighting) {
-						curVb->diffuse = doLighting(&vLoc, shadeR, shadeG, shadeB, m_trees[curTree].bounds, pDynamicLightsIterator);
-					} else {
-						curVb->diffuse = diffuse;
-					}
-					curVb++;
-					m_curNumTreeVertices++;
-				}
-
-				for (i=0; i<6; i++) {
-					if (m_curNumTreeIndices+4 > MAX_TREE_INDEX) 
-						break;
-					curIb--;
-					*curIb = startVertex + i;
-					m_curNumTreeIndices++;
-				}
-			} else {
-	 */
-			Real Uscale = m_treeTypes[type].m_tileWidth * (Real)TILE_PIXEL_EXTENT / (Real)m_textureWidth;
-			Real Vscale = m_treeTypes[type].m_tileWidth * (Real)TILE_PIXEL_EXTENT / (Real)m_textureHeight;
-			Real UOffset = m_treeTypes[type].m_textureOrigin.x/(Real)m_textureWidth; 
-			Real VOffset = m_treeTypes[type].m_textureOrigin.y/(Real)m_textureHeight; 
-			if (m_treeTypes[type].m_halfTile) {
-				Uscale *= 0.5f;
-				Vscale *= 0.5f;
-				VOffset += (TILE_PIXEL_EXTENT/2) / (Real)m_textureHeight;
-			}
-			for (i=0; i<numVertex; i++) {
-				if (m_curNumTreeVertices[bNdx] >= MAX_TREE_VERTEX) 
-					break;
-
-				// Update the uv values.  The W3D models each have their own texture, and 
-				// we use one texture with all images in one, so we have to change the uvs to 
-				// match.
-				Real U, V;
-				U = uvs[i].U; 
-				V = uvs[i].V;	
-				
-				if (U>1.0f) U=1.0f;
-				if (U<0.0f) U=0.0f;
-				if (V>1.0f) V=1.0f;
-				if (V<0.0f) V=0.0f;
-
-				curVb->u1 = U*Uscale + UOffset;
-				curVb->v1 = V*Vscale + VOffset;
-				Real x = pVert[i].X;
-				Real y = pVert[i].Y;
-
-				
-				Vector3 vLoc;
-				x += m_treeTypes[type].m_offset.X;
-				y += m_treeTypes[type].m_offset.Y;
-				vLoc.X = x*scale*theCos - y*scale*theSin;
-				vLoc.Y = y*scale*theCos + x*scale*theSin;
-				vLoc.Z = pVert[i].Z*scale*varietyHeight(m_trees[curTree]);
-				vLoc.Z += m_treeTypes[type].m_offset.Z;
-
-				if (m_trees[curTree].m_toppleState != TOPPLE_UPRIGHT) {
-					Matrix3D::Transform_Vector(m_trees[curTree].m_mtx, vLoc, &vLoc);
-				} else {
-					if (m_trees[curTree].pushAside>0.0f) {
-						vLoc.X += pVert[i].Z * m_trees[curTree].pushAside * m_trees[curTree].pushAsideCos * m_treeTypes[type].m_data->m_maxOutwardMovement;
-						vLoc.Y += pVert[i].Z * m_trees[curTree].pushAside * m_trees[curTree].pushAsideSin* m_treeTypes[type].m_data->m_maxOutwardMovement;
-					}
-					vLoc.X += loc.X;
-					vLoc.Y += loc.Y;
-					vLoc.Z += loc.Z;
-				}
-
-
-				curVb->x = vLoc.X;
-				curVb->y = vLoc.Y;
-				curVb->z = vLoc.Z;
-				curVb->nx = m_trees[curTree].swayType;
-				curVb->ny = 1.0f - m_treeTypes[type].m_data->m_darkening*m_trees[curTree].pushAside;
-				curVb->nz = loc.Z;
-				if (doVertexLighting) {
-					Vector3 normal(0.0f, 0.0f, 1.0f);
-					if (normals) {
-						normal.X = normals[i].X*theCos - normals[i].Y*theSin;
-						normal.Y = normals[i].Y*theCos + normals[i].X*theSin;
-						normal.Z = normals[i].Z;
-					}
-					UnsignedInt vertexDiffuse;
-					if (vecDiffuse) {
-						vertexDiffuse = vecDiffuse[i];
-					} else {
-						vertexDiffuse = 0xffffffff;
-					}
-					curVb->diffuse = snowColour(snowy, varietyColour(m_trees[curTree], doLighting(&normal, objectLighting, &emissive,
-														vertexDiffuse, 1.0f)), treeTop > 0.0f ? pVert[i].Z / treeTop : 0.0f);
-				} else {
-					curVb->diffuse = snowColour(snowy, varietyColour(m_trees[curTree], diffuse),
-						treeTop > 0.0f ? pVert[i].Z / treeTop : 0.0f);
-				}
-				curVb++;
-				m_curNumTreeVertices[bNdx]++;
-			}
+			m_trees[curTree].vertexCount = numVertex;
 
 			const Int firstShadowIndex = m_curNumTreeIndices[bNdx];
-			try {
-			for (i=0; i<numIndex; i++) {
-				if (m_curNumTreeIndices[bNdx]+4 > MAX_TREE_INDEX) 
-					break;
-				*curIb++ = startVertex + pPoly[i].I;
-				*curIb++ = startVertex + pPoly[i].J;
-				*curIb++ = startVertex + pPoly[i].K;
-				m_curNumTreeIndices[bNdx]+=3;
+			TreeFill fill;
+			fill.tree = curTree;
+			fill.firstIndex = firstShadowIndex;
+			fill.snowy = m_varietyBaked && standsOnSnow(m_trees[curTree]);
+			fill.emissive.Set(0.0f,0.0f,0.0f);
+			fill.normals = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Normal_Array();
+			MaterialInfoClass * matInfo = m_treeTypes[type].m_mesh->Get_Material_Info();
+			if (matInfo) {
+				VertexMaterialClass *vertMat = matInfo->Peek_Vertex_Material(0);
+				if (vertMat) {
+					vertMat->Get_Emissive(&fill.emissive);
+				}
 			}
-			IndexBufferExceptionFunc();
-			} catch(...) {
-				IndexBufferExceptionFunc();
-			}
-			const Int shadowCount = m_curNumTreeIndices[bNdx] - firstShadowIndex;
+			REF_PTR_RELEASE(matInfo);
+			m_fills.push_back(fill);
+
+			m_curNumTreeVertices[bNdx] += numVertex;
+			const Int shadowCount = 3*numIndex;
+			m_curNumTreeIndices[bNdx] += shadowCount;
 			if (shadowCount && (m_treeTypes[type].m_doShadow || TheGlobalData->m_shadowsForProps)) {
 				std::vector<ShadowRange> &ranges = m_shadowRanges[bNdx];
 				if (!ranges.empty() && ranges.back().first + ranges.back().count == firstShadowIndex)
@@ -1312,6 +1172,135 @@ void W3DTreeBuffer::loadTreesInVertexAndIndexBuffers(RefRenderObjListIterator *p
 				else ranges.push_back({firstShadowIndex, shadowCount});
 			}
 		}
+		const Int TREES_PER_CLAIM = 8;
+		TreeFillJob job = { this, vb, ib };
+		JobSystem::parallel_for((Int)m_fills.size(), TREES_PER_CLAIM, fillTreeJob, &job);
+	}
+}
+
+void W3DTreeBuffer::fillTreeJob(Int index, void *context)
+{
+	const TreeFillJob &job = *(const TreeFillJob *)context;
+	job.buffer->fillTree(job.buffer->m_fills[index], job.vertices, job.indices);
+}
+
+//=============================================================================
+// W3DTreeBuffer::fillTree
+//=============================================================================
+/** Writes one tree's vertices and indices into the place the fill gave it.  Runs on the job pool, so
+it writes nothing but that place: what takes a reference count or a string came with the fill. */
+//=============================================================================
+void W3DTreeBuffer::fillTree(const TreeFill &fill, VertexFormatXYZNDUV1 *vertices, UnsignedShort *indices) const
+{
+	const TTree &tree = m_trees[fill.tree];
+	const TTreeType &treeType = m_treeTypes[tree.treeType];
+	const Real scale = tree.scale * varietyScale(tree);	// the drawn size only: tree.scale is saved
+	const Real treeTop = treeType.m_bounds.Center.Z + treeType.m_bounds.Radius;
+	const Vector3 loc = tree.location;
+	const FoliagePlacement::TreeShade shade(loc.X, loc.Y, m_varietyBaked, m_enhancedTreesBaked);
+	const Real theSin = tree.sin;
+	const Real theCos = tree.cos;
+	const Int numVertex = treeType.m_mesh->Peek_Model()->Get_Vertex_Count();
+	const Vector3 *pVert = treeType.m_mesh->Peek_Model()->Get_Vertex_Array();
+	const Vector2 *uvs = treeType.m_mesh->Peek_Model()->Get_UV_Array_By_Index(0);
+	const auto &leafMask = treeType.m_leafMask;
+	const bool leaves = m_leavesBaked && leafMask.size() == (size_t)numVertex;
+	const bool needles = leaves && FoliagePlacement::coniferName(treeType.m_data->m_modelName.str());
+	const unsigned *vecDiffuse = treeType.m_mesh->Peek_Model()->Get_Color_Array(0, false);
+
+	const GlobalData::TerrainLighting *objectLighting = TheGlobalData->m_terrainObjectsLighting[TheGlobalData->m_timeOfDay];
+	Vector3 lightRays[MAX_GLOBAL_LIGHTS];
+	Int i;
+	for (i=0; i<MAX_GLOBAL_LIGHTS; i++) {
+		Vector3 lightDirection(objectLighting[i].lightPos.x, objectLighting[i].lightPos.y, objectLighting[i].lightPos.z);
+		lightDirection.Normalize();
+		lightRays[i].Set(-lightDirection.X, -lightDirection.Y, -lightDirection.Z);
+	}
+
+	UnsignedInt diffuse = 0;
+	Real sunExposure = 0;
+	if (fill.normals == NULL) {
+		const Vector3 up(0.0f,0.0f,1.0f);
+		diffuse = doLighting(&up, objectLighting, lightRays, &fill.emissive, 0xFFFFFFFF, sunExposure);
+	}
+	Real Uscale = treeType.m_tileWidth * (Real)TILE_PIXEL_EXTENT / (Real)m_textureWidth;
+	Real Vscale = treeType.m_tileWidth * (Real)TILE_PIXEL_EXTENT / (Real)m_textureHeight;
+	Real UOffset = treeType.m_textureOrigin.x/(Real)m_textureWidth;
+	Real VOffset = treeType.m_textureOrigin.y/(Real)m_textureHeight;
+	if (treeType.m_halfTile) {
+		Uscale *= 0.5f;
+		Vscale *= 0.5f;
+		VOffset += (TILE_PIXEL_EXTENT/2) / (Real)m_textureHeight;
+	}
+	VertexFormatXYZNDUV1 *curVb = vertices + tree.firstIndex;
+	for (i=0; i<numVertex; i++) {
+		// Update the uv values.  The W3D models each have their own texture, and
+		// we use one texture with all images in one, so we have to change the uvs to
+		// match.
+		Real U, V;
+		U = uvs[i].U;
+		V = uvs[i].V;
+
+		if (U>1.0f) U=1.0f;
+		if (U<0.0f) U=0.0f;
+		if (V>1.0f) V=1.0f;
+		if (V<0.0f) V=0.0f;
+
+		curVb->u1 = U*Uscale + UOffset;
+		curVb->v1 = V*Vscale + VOffset;
+		Real x = pVert[i].X;
+		Real y = pVert[i].Y;
+
+		Vector3 vLoc;
+		x += treeType.m_offset.X;
+		y += treeType.m_offset.Y;
+		vLoc.X = x*scale*theCos - y*scale*theSin;
+		vLoc.Y = y*scale*theCos + x*scale*theSin;
+		vLoc.Z = pVert[i].Z*scale*varietyHeight(tree);
+		vLoc.Z += treeType.m_offset.Z;
+
+		if (tree.m_toppleState != TOPPLE_UPRIGHT) {
+			Matrix3D::Transform_Vector(tree.m_mtx, vLoc, &vLoc);
+		} else {
+			if (tree.pushAside>0.0f) {
+				vLoc.X += pVert[i].Z * tree.pushAside * tree.pushAsideCos * treeType.m_data->m_maxOutwardMovement;
+				vLoc.Y += pVert[i].Z * tree.pushAside * tree.pushAsideSin* treeType.m_data->m_maxOutwardMovement;
+			}
+			vLoc.X += loc.X;
+			vLoc.Y += loc.Y;
+			vLoc.Z += loc.Z;
+		}
+
+		curVb->x = vLoc.X;
+		curVb->y = vLoc.Y;
+		curVb->z = vLoc.Z;
+		curVb->nx = tree.swayType;
+		curVb->ny = (1.0f - treeType.m_data->m_darkening*tree.pushAside) * (1.0f - tree.charring);
+		curVb->nz = loc.Z;
+		if (fill.normals) {
+			const Vector3 &modelNormal = fill.normals[i];
+			const Vector3 normal(modelNormal.X*theCos - modelNormal.Y*theSin,
+				modelNormal.Y*theCos + modelNormal.X*theSin, modelNormal.Z);
+			diffuse = doLighting(&normal, objectLighting, lightRays, &fill.emissive,
+				vecDiffuse ? vecDiffuse[i] : 0xFFFFFFFF, sunExposure);
+		}
+		const Real height = (pVert[i].Z - treeType.m_minZ) * treeType.m_invHeight;
+		const UnsignedInt lit = m_varietyBaked || m_enhancedTreesBaked ? shade.colour(diffuse, height, sunExposure) : diffuse;
+		curVb->diffuse = snowColour(fill.snowy, lit, treeTop > 0.0f ? pVert[i].Z / treeTop : 0.0f);
+		if (leaves && leafMask[i]) {
+			curVb->diffuse = FoliagePlacement::Leaves::weights(curVb->diffuse,height,
+				sqrtf(x*x+y*y),sunExposure,needles);
+		}
+		curVb++;
+	}
+
+	const Int numIndex = treeType.m_mesh->Peek_Model()->Get_Polygon_Count();
+	const TriIndex *pPoly = treeType.m_mesh->Peek_Model()->Get_Polygon_Array();
+	UnsignedShort *curIb = indices + fill.firstIndex;
+	for (i=0; i<numIndex; i++) {
+		*curIb++ = tree.firstIndex + pPoly[i].I;
+		*curIb++ = tree.firstIndex + pPoly[i].J;
+		*curIb++ = tree.firstIndex + pPoly[i].K;
 	}
 }
 //=============================================================================
@@ -1338,13 +1327,12 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 	Int n;
 	for (n=0; n<(Int)m_movedTrees.size(); n++) {
 		TTree &tree = m_trees[m_movedTrees[n]];
-		// Deleted, culled out or left out of the fill: the fill that next takes it in writes it as it
-		// stands then.
-		if (tree.treeType<0 || !tree.visible || tree.bufferNdx<0) {
+		// Culled out or left out of the fill: the fill that next takes it in writes it as it stands then.
+		if (!tree.visible || tree.bufferNdx<0) {
 			tree.moved = false;
 			continue;
 		}
-		const Int end = tree.firstIndex + m_treeTypes[tree.treeType].m_mesh->Peek_Model()->Get_Vertex_Count();
+		const Int end = tree.firstIndex + tree.vertexCount;
 		if (tree.firstIndex < lo[tree.bufferNdx]) lo[tree.bufferNdx] = tree.firstIndex;
 		if (end > hi[tree.bufferNdx]) hi[tree.bufferNdx] = end;
 		m_movedTrees[kept++] = m_movedTrees[n];
@@ -1369,9 +1357,17 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 			}
 			tree.moved = false;
 			const Int type = tree.treeType;
-			const Int numVertex = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Count();
-			const Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
+			const Int numVertex = tree.vertexCount;
 			VertexFormatXYZNDUV1 *curVb = vb + (tree.firstIndex - lo[bNdx]);
+			if (type<0) {
+				// Sunk away.  Its triangles stay in the index buffer until the next fill, out where no view reaches.
+				const Real OUT_OF_EVERY_VIEW = -1.0e6f;
+				for (Int i=0; i<numVertex; i++) {
+					curVb[i].x = curVb[i].y = curVb[i].z = OUT_OF_EVERY_VIEW;
+				}
+				continue;
+			}
+			const Vector3 *pVert = m_treeTypes[type].m_mesh->Peek_Model()->Get_Vertex_Array();
 
 			const Real scale = tree.scale * varietyScale(tree);	// as the fill drew it
 			const Vector3 loc = tree.location;
@@ -1404,7 +1400,7 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 				curVb->x = vLoc.X;
 				curVb->y = vLoc.Y;
 				curVb->z = vLoc.Z;
-				curVb->ny = 1.0f - m_treeTypes[type].m_data->m_darkening*tree.pushAside;
+				curVb->ny = (1.0f - m_treeTypes[type].m_data->m_darkening*tree.pushAside) * (1.0f - tree.charring);
 				curVb++;
 			}
 		}
@@ -1431,6 +1427,7 @@ void W3DTreeBuffer::updateVertexBuffer(void)
 //=============================================================================
 W3DTreeBuffer::~W3DTreeBuffer(void)
 {
+	putOutFires();
 	freeTreeBuffers();
 	REF_PTR_RELEASE(m_treeTexture);
 	Int i;
@@ -1507,11 +1504,11 @@ void W3DTreeBuffer::freeTreeBuffers(void)
 }
 
 //=============================================================================
-// W3DTreeBuffer::unitMoved
+// W3DTreeBuffer::visitTreesTouched
 //=============================================================================
-/** Check to see if a unit collided with a tree/grass/bush. */
+/** Calls visit with the index of every tree within the unit's reach, until it answers FALSE. */
 //=============================================================================
-void W3DTreeBuffer::unitMoved(Object *unit)
+template <class Visit> void W3DTreeBuffer::visitTreesTouched(const Object *unit, Visit visit) const
 {
 	if (unit->isKindOf(KINDOF_IMMOBILE)) {
 		// This is the initial positioning of the object, and we don't care. jba. [6/5/2003]
@@ -1564,25 +1561,49 @@ void W3DTreeBuffer::unitMoved(Object *unit)
 				Coord3D delta;
 				delta.set(m_trees[treeNdx].location.X, m_trees[treeNdx].location.Y, m_trees[treeNdx].location.Z );
 				delta.sub(&pos);
-				if (radius*radius>delta.lengthSqr()) {
-					bool canTopple = unit->getCrusherLevel() > 1;
-					if (canTopple && m_treeTypes[m_trees[treeNdx].treeType].m_data->m_doTopple) {
-						// Give a vector with direction to thing.
-						Coord3D toppleVector;
-						toppleVector.set(m_trees[treeNdx].location.X, m_trees[treeNdx].location.Y, 0);
-						toppleVector.x -= unit->getPosition()->x;
-						toppleVector.y -= unit->getPosition()->y;
-						applyTopplingForce(m_trees+treeNdx, &toppleVector, 0, W3D_TOPPLE_OPTIONS_NONE);
-					} else if (m_treeTypes[m_trees[treeNdx].treeType].m_data->m_framesToMoveOutward>1) {
-						pushAsideTree(m_trees[treeNdx].drawableID, &pos, unit->getUnitDirectionVector2D(), unit->getID());
-					}
-				}
+				if (radius*radius>delta.lengthSqr() && !visit(treeNdx))
+					return;
 				treeNdx = m_trees[treeNdx].nextInPartition;
 			}
 		}
 	}
+}
 
+//=============================================================================
+// W3DTreeBuffer::touchesTree
+//=============================================================================
+Bool W3DTreeBuffer::touchesTree(const Object *unit) const
+{
+	Bool touches = FALSE;
+	visitTreesTouched(unit, [&touches](Int) {
+		touches = TRUE;
+		return FALSE;
+	});
+	return touches;
+}
 
+//=============================================================================
+// W3DTreeBuffer::unitMoved
+//=============================================================================
+/** Check to see if a unit collided with a tree/grass/bush. */
+//=============================================================================
+void W3DTreeBuffer::unitMoved(Object *unit)
+{
+	visitTreesTouched(unit, [this, unit](Int treeNdx) {
+		const Coord3D pos = *unit->getPosition();
+		const Bool canTopple = unit->getCrusherLevel() > 1;
+		if (canTopple && m_treeTypes[m_trees[treeNdx].treeType].m_data->m_doTopple) {
+			// Give a vector with direction to thing.
+			Coord3D toppleVector;
+			toppleVector.set(m_trees[treeNdx].location.X, m_trees[treeNdx].location.Y, 0);
+			toppleVector.x -= pos.x;
+			toppleVector.y -= pos.y;
+			applyTopplingForce(m_trees+treeNdx, &toppleVector, 0, W3D_TOPPLE_OPTIONS_NONE);
+		} else if (m_treeTypes[m_trees[treeNdx].treeType].m_data->m_framesToMoveOutward>1) {
+			pushAsideTree(m_trees[treeNdx].drawableID, &pos, unit->getUnitDirectionVector2D(), unit->getID());
+		}
+		return TRUE;
+	});
 }
 
 //=============================================================================
@@ -1652,6 +1673,7 @@ void W3DTreeBuffer::clearAllTrees(void)
 	}
 	m_numShadowTextures = 0;
 
+	putOutFires();
 	m_numTrees=0;
 	m_alwaysVisibleTrees = -1;
 	m_alwaysVertices = 0;
@@ -1785,6 +1807,15 @@ Int W3DTreeBuffer::addTreeType(const W3DTreeDrawModuleData *data)
 
 	Int numVertex = m_treeTypes[m_numTreeTypes].m_mesh->Peek_Model()->Get_Vertex_Count();
 	Vector3 *pVert = m_treeTypes[m_numTreeTypes].m_mesh->Peek_Model()->Get_Vertex_Array();
+
+	// Use the actual crown height. A bounding sphere overestimates it on wide palms.
+	Real low = numVertex ? pVert[0].Z : 0, high = low;
+	for (Int i = 1; i < numVertex; ++i) {
+		low = min(low, pVert[i].Z);
+		high = max(high, pVert[i].Z);
+	}
+	m_treeTypes[m_numTreeTypes].m_minZ = low;
+	m_treeTypes[m_numTreeTypes].m_invHeight = high > low ? 1.f / (high - low) : 0.f;
 
 	const Matrix3D xfm = m_treeTypes[m_numTreeTypes].m_mesh->Get_Transform();
 	SphereClass bounds(pVert, numVertex);
@@ -1930,6 +1961,15 @@ Int W3DTreeBuffer::insertTree(DrawableID id, Coord3D location, Real scale, Real 
 	m_trees[m_numTrees].pushAsideSin = 1;
 	m_trees[m_numTrees].m_toppleState = TOPPLE_UPRIGHT;
 	m_trees[m_numTrees].snowState = -1;
+	m_trees[m_numTrees].burnStart = 0;
+	m_trees[m_numTrees].burnAge = 0;
+	m_trees[m_numTrees].burnTotal = 0;
+	m_trees[m_numTrees].fireSystem = INVALID_PARTICLE_SYSTEM_ID;
+	m_trees[m_numTrees].emberSystem = INVALID_PARTICLE_SYSTEM_ID;
+	m_trees[m_numTrees].smokeSystem = INVALID_PARTICLE_SYSTEM_ID;
+	m_trees[m_numTrees].charring = 0.0f;
+	m_trees[m_numTrees].burnGeneration = 0;
+	m_trees[m_numTrees].burnt = false;
 	return m_numTrees++;
 }
 
@@ -2439,14 +2479,17 @@ void W3DTreeBuffer::stepTrees( void )
 		return;
 	}
 	m_lastTreeStepFrame = now;
+	// a fire counts logic frames, so it burns as long when a replay seek draws one frame in thirty
+	const UnsignedInt logicNow = TheGameLogic ? TheGameLogic->getFrame() : now;
 
 	for (Int curTree=0; curTree<m_numTrees; curTree++) {
+		const Bool charred = m_trees[curTree].burnTotal > 0 && stepBurningTree(curTree, logicNow);
 		Int type = m_trees[curTree].treeType;
 		if (type<0) { // deleted.
 			continue;
 		}
 		// A tree whose vertices move this logic frame is marked, and only such a tree: one lying still
-		// on the ground, or held up in the fog, rewrites nothing.
+		// on the ground, or held up in the fog, rewrites nothing.  A burning one is written again as it chars.
 		Bool moved = false;
 		if(m_trees[curTree].m_toppleState == TOPPLE_FALLING ||
 			 m_trees[curTree].m_toppleState == TOPPLE_FOGGED) {
@@ -2457,8 +2500,9 @@ void W3DTreeBuffer::stepTrees( void )
 			if (m_treeTypes[type].m_data->m_killWhenToppled) {
 				moved = true;
 				if (m_trees[curTree].m_sinkFramesLeft==0) {
-					m_trees[curTree].treeType = DELETED_TREE_TYPE; // delete it. [7/11/2003]
-					m_anythingChanged = true; // need to regenerate trees. [7/11/2003]
+					// delete it. [7/11/2003]  updateVertexBuffer takes it out of the picture: a fill of every
+					// tree on the map for each one that sank cost a crowded battle over a millisecond a picture.
+					m_trees[curTree].treeType = DELETED_TREE_TYPE;
 				}
 				m_trees[curTree].m_sinkFramesLeft--;
 				m_trees[curTree].location.Z -= m_treeTypes[type].m_data->m_sinkDistance/m_treeTypes[type].m_data->m_sinkFrames;
@@ -2474,13 +2518,14 @@ void W3DTreeBuffer::stepTrees( void )
 				m_trees[curTree].pushAside = 0.0f;
 			}
 		}
-		if (moved) {
+		if (moved || charred) {
 			if (!m_trees[curTree].moved) {
 				m_trees[curTree].moved = true;
 				m_movedTrees.push_back(curTree);
 			}
 			m_anyPushChanged = true;
-			m_movedSinceCull = true;
+			// a darker shade alone leaves its shape, and with it the sun map's cull, as it was
+			m_movedSinceCull = m_movedSinceCull || moved;
 		}
 	}
 }
@@ -2553,8 +2598,11 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 	// A tree that came or went since the last cull drops the sun pass's key, whichever pass sees the
 	// change first.  A moved one only matters to a cull asked to redo the sort keys: a sinking tree's
 	// key follows its height.
-	// the GroundFoliage option switched: the trees' size and colour jitter goes in or out with a refill
-	if (!sunCamera && m_varietyBaked != W3DGrassBuffer::wanted()) {
+	// GroundFoliage, Enhanced Trees or Leaf Lighting switched: the baked colours go with a refill, and
+	// only GroundFoliage changes the bounds
+	if (!sunCamera && (m_varietyBaked != W3DGrassBuffer::wanted() ||
+			m_enhancedTreesBaked != (TheGlobalData->m_enhancedTrees && W3DGrassBuffer::available()) ||
+			m_leavesBaked != (TheGlobalData->m_leafLightingMotion && W3DGrassBuffer::available()))) {
 		m_anythingChanged = true;
 	}
 	if (m_anythingChanged || (m_movedSinceCull && m_updateAllKeys)) {
@@ -2754,7 +2802,7 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 		DX8Wrapper::Set_Vertex_Shader_Constant(  4, &shadowMat,  4 );
 
 		// c8 is the entry a tree with no sway reads, c9 and up are the sway types.
-		Vector4 flat(stretchX, stretchY, -1.0f, 0);
+		Vector4 flat(stretchX, stretchY, -1.0f, m_leavesBaked ? -1.f : 0.f);
 		DX8Wrapper::Set_Vertex_Shader_Constant(  8, &flat,  1 );
 		for	(i=0; i<MAX_SWAY_TYPES; i++) {
 			Vector4 flatSway(stretchX + swayFactor[i].X, stretchY + swayFactor[i].Y, -1.0f, 0);
@@ -2815,8 +2863,22 @@ void W3DTreeBuffer::drawTrees(CameraClass * camera, RefRenderObjListIterator *pD
 					worst));
 			}
 		}
-		Vector4 noSway(0,0,0,0);
+		// c8.w flags edge coverage (1) and leaves (2). Negative means
+		// restore packed opacity in the shadow pass without the fine motion.
+		const float flags = (m_enhancedTreesBaked && !sunCamera ? 1.f : 0.f)
+			+ (m_leavesBaked ? (sunCamera ? -1.f : 2.f) : 0.f);
+		Vector4 noSway(0,0,0,flags);
 		DX8Wrapper::Set_Vertex_Shader_Constant(  8, &noSway,  1 );
+		if (m_leavesBaked && !sunCamera) {
+			const Vector3 sight = -camera->Get_Transform().Get_Z_Vector();
+			const Coord3D &ray = TheGlobalData->m_terrainLightPos[0];
+			const RGBColor &sun = TheGlobalData->m_terrainDiffuse[0];
+			const float light = FoliagePlacement::Leaves::sunlight(sight.X,sight.Y,ray.x,ray.y,
+				(sun.red+sun.green+sun.blue)*.66f);
+			const float seconds = TheGameLogic ? (float)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND : 0;
+			Vector4 leaf(seconds,light,TheGlobalData->m_useTreeSway ? 1.f : 0.f,0);
+			DX8Wrapper::Set_Vertex_Shader_Constant(21,&leaf,1);
+		}
 
 		// c8 - c8+MAX_SWAY_TYPES - the sway amount.
 		for	(i=0; i<MAX_SWAY_TYPES; i++) {
@@ -2919,8 +2981,225 @@ void W3DTreeBuffer::applyTopplingForce( TTree *tree, const Coord3D* toppleDirect
 
 }
 
+// A burning tree, every number spread by the tree's own hash so no two burn alike.  It catches with a
+// small flame, the crown goes up a moment later, smoke rises through all of it, it chars black, lights
+// its neighbours, and either falls and sinks or is left standing as a black snag.  The fire runs a few
+// trees deep from where it caught, so a forest burns along a front and not over the whole map.
+static const Real TREE_BURN_SECONDS_LEAST = 6.5f;
+static const Real TREE_BURN_SECONDS_SPREAD = 5.0f;
+static const Real TREE_CROWN_AT_SHARE = 0.12f;			///< of the burn gone, the crown is alight (spread by up to as much again)
+static const Real TREE_CROWN_OUT_AT_SHARE = 0.72f;	///< of the burn gone, the crown is out and the small flames are left
+static const Real TREE_EMBERS_OUT_AT_SHARE = 0.9f;
+static const Real TREE_SPREAD_AT_SHARE = 0.25f;		///< the earliest it lights its neighbours, spread by up to 0.25 more
+static const Real TREE_FALL_AT_SHARE = 0.45f;			///< the earliest it falls, spread by up to 0.35 more
+static const UnsignedInt TREE_STANDS_CHANCE = 80;	///< of 255: left standing as a snag
+static const Real TREE_CHAR_MOST = 0.86f;				///< of its shade taken off when burnt through
+static const Real TREE_CHAR_BY_SHARE = 0.65f;			///< of the burn gone, it is as black as it gets
+static const Real TREE_SPREAD_REACH = 34.0f;
+static const Int TREE_SPREAD_GENERATIONS = 4;
+static const UnsignedInt TREE_SPREAD_CHANCE = 150;	///< of 255 for each neighbour, by a hash of the pair
+static const char *const TREE_CROWN_FIRE = "FireTreeSmall";
+static const char *const TREE_SMALL_FIRE = "FireTreeSmaller";
+static const char *const TREE_SMOKE = "SmokeTreeSmall";
+// A blast's push at its middle, as a share of the tree type's own minimum fall speed on top of it:
+// the nearest trees fall three times as fast as those at the edge.
+static const Real TREE_BLAST_EXTRA_SPEED = 2.0f;
+static const Int MAX_BURNING_TREES = 80;		///< three particle systems each; past it a fire stops spreading
+static const Int TREE_CHAR_STEPS = 16;			///< a burning tree's vertices are written again 16 times, not every frame
+
+static UnsignedInt treeFireHash(UnsignedInt a, UnsignedInt b)
+{
+	UnsignedInt h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u) * 0x85EBCA77u;
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12;
+	return h;
+}
+
+/// A tree's own share from 0 to 1 for one purpose: salt picks which.
+static Real treeFireUnit(Int index, UnsignedInt salt)
+{
+	return (Real)(treeFireHash((UnsignedInt)index, salt) & 0xFFFF) / 65535.0f;
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DTreeBuffer::blastTrees(const Vector3 &at, Real radius)
+{
+	for (Int i = 0; i < m_numTrees; i++) {
+		TTree &tree = m_trees[i];
+		if (tree.treeType < 0 || tree.m_toppleState != TOPPLE_UPRIGHT || tree.drawableID == INVALID_DRAWABLE_ID
+				|| !m_treeTypes[tree.treeType].m_data->m_doTopple) {
+			continue;
+		}
+		Coord3D away;
+		away.set(tree.location.X - at.X, tree.location.Y - at.Y, 0.0f);
+		const Real dist = away.length();
+		if (dist >= radius) {
+			continue;
+		}
+		if (dist < 0.5f) {
+			away.set(1.0f, 0.0f, 0.0f);	// right under it: any way will do
+		}
+		const Real minimum = ConvertRetailPerFrameRate(m_treeTypes[tree.treeType].m_data->m_minimumToppleSpeed);
+		applyTopplingForce(&tree, &away, minimum * (1.0f + TREE_BLAST_EXTRA_SPEED * (1.0f - dist / radius)), W3D_TOPPLE_OPTIONS_NONE);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DTreeBuffer::lightTree(TTree &tree, UnsignedInt *system, const char *templateName, const Coord3D &where, Real size)
+{
+	const ParticleSystemTemplate *look = TheParticleSystemManager ? TheParticleSystemManager->findTemplate(templateName) : NULL;
+	ParticleSystem *made = look ? TheParticleSystemManager->createParticleSystem(look) : NULL;
+	if (made == NULL) {
+		return;
+	}
+	// the burn is never saved, so a loaded save or a replay seek must not bring its flames back
+	made->setSaveable(FALSE);
+	made->setPosition(&where);
+	made->setSizeMultiplier(size);
+	*system = made->getSystemID();
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DTreeBuffer::igniteTree(Int index, Int generation)
+{
+	TTree &tree = m_trees[index];
+	if (tree.treeType < 0 || tree.burnt || tree.drawableID == INVALID_DRAWABLE_ID || m_burningTrees >= MAX_BURNING_TREES) {
+		return;
+	}
+	++m_burningTrees;
+	tree.burnt = true;
+	tree.burnStart = TheGameLogic ? TheGameLogic->getFrame() : 0;
+	tree.burnAge = 0;
+	tree.burnTotal = REAL_TO_UNSIGNEDINT((TREE_BURN_SECONDS_LEAST + TREE_BURN_SECONDS_SPREAD * treeFireUnit(index, 1)) * LOGICFRAMES_PER_SECOND);
+	tree.burnGeneration = generation;
+	// it catches low on one side of the trunk, never in the crown's middle
+	const Real side = 2.0f * PI * treeFireUnit(index, 2);
+	const Real out = 0.3f * tree.bounds.Radius;
+	const Coord3D low = { tree.location.X + out * WWMath::Cos(side), tree.location.Y + out * WWMath::Sin(side),
+		tree.location.Z + 0.3f * (tree.bounds.Center.Z - tree.location.Z) };
+	lightTree(tree, &tree.emberSystem, TREE_SMALL_FIRE, low, 0.6f + 0.5f * treeFireUnit(index, 3));
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DTreeBuffer::igniteTrees(const Vector3 &at, Real radius, Int generation)
+{
+	for (Int i = 0; i < m_numTrees; i++) {
+		const TTree &tree = m_trees[i];
+		const Real dx = tree.location.X - at.X;
+		const Real dy = tree.location.Y - at.Y;
+		// the flame reaches the crown as well as the trunk
+		const Real reach = radius + 0.5f * tree.bounds.Radius;
+		if (dx * dx + dy * dy < reach * reach) {
+			igniteTree(i, generation);
+		}
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DTreeBuffer::putOutFires(void)
+{
+	if (m_burningTrees == 0) {
+		return;	// also what keeps the constructor's call off the uninitialised trees
+	}
+	for (Int i = 0; i < m_numTrees; i++) {
+		TTree &tree = m_trees[i];
+		UnsignedInt *systems[] = { &tree.fireSystem, &tree.emberSystem, &tree.smokeSystem };
+		for (UnsignedInt *system : systems) {
+			if (*system != INVALID_PARTICLE_SYSTEM_ID && TheParticleSystemManager) {
+				TheParticleSystemManager->destroyParticleSystemByID((ParticleSystemID)*system);
+			}
+			*system = INVALID_PARTICLE_SYSTEM_ID;
+		}
+		tree.burnTotal = 0;
+	}
+	m_burningTrees = 0;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** A burning tree, brought up to the logic frame now.  Each moment of its burn is taken when its age
+	* passes it, so a replay seek that steps one drawn frame in thirty misses none.  Its flames and smoke
+	* follow the crown as it falls, and they all go out when it has burnt through or sunk.  TRUE when its
+	* char deepened a step. */
+//-------------------------------------------------------------------------------------------------
+Bool W3DTreeBuffer::stepBurningTree(Int index, UnsignedInt now)
+{
+	TTree &tree = m_trees[index];
+	const UnsignedInt before = tree.burnAge;
+	const UnsignedInt age = now - tree.burnStart;
+	tree.burnAge = age;
+	const auto passes = [before, age](UnsignedInt moment) { return before < moment && age >= moment; };
+	const Real total = (Real)tree.burnTotal;
+	const UnsignedInt crownAt = REAL_TO_UNSIGNEDINT(total * TREE_CROWN_AT_SHARE * (1.0f + treeFireUnit(index, 4)));
+	const UnsignedInt crownOutAt = REAL_TO_UNSIGNEDINT(total * TREE_CROWN_OUT_AT_SHARE);
+	const UnsignedInt embersOutAt = REAL_TO_UNSIGNEDINT(total * TREE_EMBERS_OUT_AT_SHARE);
+	const UnsignedInt spreadAt = REAL_TO_UNSIGNEDINT(total * (TREE_SPREAD_AT_SHARE + 0.25f * treeFireUnit(index, 5)));
+	const UnsignedInt fallAt = REAL_TO_UNSIGNEDINT(total * (TREE_FALL_AT_SHARE + 0.35f * treeFireUnit(index, 6)));
+	const Bool stands = (treeFireHash(index, 7) & 0xFF) < TREE_STANDS_CHANCE || !m_treeTypes[max(tree.treeType, 0)].m_data->m_doTopple;
+	const Bool gone = tree.treeType < 0;
+
+	// where the crown is now: standing, or carried down with the tree as it falls
+	Vector3 crownLocal(0.0f, 0.0f, tree.bounds.Center.Z - tree.location.Z);
+	Vector3 crown = tree.bounds.Center;
+	if (tree.m_toppleState != TOPPLE_UPRIGHT) {
+		tree.m_mtx.Transform_Vector(tree.m_mtx, crownLocal, &crown);
+	}
+	const Coord3D crownAt3 = { crown.X, crown.Y, crown.Z };
+
+	if (!gone && passes(crownAt) && age < crownOutAt) {
+		lightTree(tree, &tree.fireSystem, TREE_CROWN_FIRE, crownAt3, 0.55f + 0.6f * treeFireUnit(index, 8));
+		const Coord3D top = { crown.X, crown.Y, crown.Z + 0.6f * crownLocal.Z };
+		lightTree(tree, &tree.smokeSystem, TREE_SMOKE, top, 0.7f + 0.6f * treeFireUnit(index, 9));
+	}
+	if (!gone && passes(spreadAt) && tree.burnGeneration < TREE_SPREAD_GENERATIONS) {
+		// ponytail: a scan of every tree for each one that spreads, fine for a map's few thousand; walk
+		// m_areaPartition if a napalm strike over a big forest ever shows in the frame time
+		for (Int j = 0; j < m_numTrees; j++) {
+			if (j == index || m_trees[j].treeType < 0 || (treeFireHash(index, j) & 0xFF) >= TREE_SPREAD_CHANCE) {
+				continue;
+			}
+			const Real dx = m_trees[j].location.X - tree.location.X;
+			const Real dy = m_trees[j].location.Y - tree.location.Y;
+			if (dx * dx + dy * dy < TREE_SPREAD_REACH * TREE_SPREAD_REACH) {
+				igniteTree(j, tree.burnGeneration + 1);
+			}
+		}
+	}
+	if (!gone && !stands && passes(fallAt) && tree.m_toppleState == TOPPLE_UPRIGHT) {
+		const Real angle = 2.0f * PI * treeFireUnit(index, 10);
+		Coord3D way;
+		way.set(WWMath::Cos(angle), WWMath::Sin(angle), 0.0f);
+		applyTopplingForce(&tree, &way, 0.0f, W3D_TOPPLE_OPTIONS_NONE);
+	}
+
+	UnsignedInt *systems[] = { &tree.fireSystem, &tree.emberSystem, &tree.smokeSystem };
+	const Bool outNow[] = { gone || age >= crownOutAt, gone || age >= embersOutAt, gone || age >= tree.burnTotal };
+	for (Int s = 0; s < 3; ++s) {
+		if (*systems[s] == INVALID_PARTICLE_SYSTEM_ID) {
+			continue;
+		}
+		ParticleSystem *system = TheParticleSystemManager->findParticleSystem((ParticleSystemID)*systems[s]);
+		if (system == NULL || outNow[s]) {
+			if (system) {
+				system->destroy();
+			}
+			*systems[s] = INVALID_PARTICLE_SYSTEM_ID;
+		} else if (tree.m_toppleState != TOPPLE_UPRIGHT && s != 1) {
+			system->setPosition(&crownAt3);
+		}
+	}
+	const Real wasCharred = tree.charring;
+	const Real share = min(1.0f, (Real)age / (TREE_CHAR_BY_SHARE * total));
+	tree.charring = TREE_CHAR_MOST * floorf(share * TREE_CHAR_STEPS) / TREE_CHAR_STEPS;
+	if (gone || age >= tree.burnTotal) {
+		tree.burnTotal = 0;
+		--m_burningTrees;
+	}
+	return !gone && tree.charring != wasCharred;
+}
+
 // this is our "bounce" limit -- slightly less that 90 degrees, to account for slop.
-static const Real ANGULAR_LIMIT = PI/2 - PI/64;		
+static const Real ANGULAR_LIMIT = PI/2 - PI/64;
 
 //-------------------------------------------------------------------------------------------------
 ///< Keep track of rotational fall distance, bounce and/or stop when needed.
@@ -3025,6 +3304,7 @@ void W3DTreeBuffer::xfer( Xfer *xfer )
 	Int numTrees = m_numTrees;
 	xfer->xferInt(&numTrees);
 	if (xfer->getXferMode() == XFER_LOAD)	{	
+		putOutFires();
 		m_numTrees = 0;
 		for (i=0; i<PARTITION_WIDTH_HEIGHT*PARTITION_WIDTH_HEIGHT; i++) {
 			m_areaPartition[i] = END_OF_PARTITION;

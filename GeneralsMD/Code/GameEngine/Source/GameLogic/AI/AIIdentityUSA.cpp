@@ -169,7 +169,8 @@ static void collectAll( Object *obj, void *userData )
 /** AIPlayer.cpp's observerKnowsAbout, short: in sight or remembered, and not hidden and undetected. */
 static Bool knownTo( const Object *obj, Int observer )
 {
-	return !obj->isUnknownTo( observer ) && ( !obj->testStatus( OBJECT_STATUS_STEALTHED ) || obj->testStatus( OBJECT_STATUS_DETECTED ) );
+	return !obj->isUnknownTo( observer ) && ( !obj->testStatus( OBJECT_STATUS_STEALTHED ) || obj->testStatus( OBJECT_STATUS_DETECTED ) ) &&
+		!( aiUnattackable( obj ) && ThePlayerList->getNthPlayer( observer )->getRelationship( obj->getTeam() ) != ALLIES );
 }
 
 /** AIPlayer.cpp's defenseReach: the longest weapon of the template's plain set. */
@@ -514,7 +515,6 @@ Bool AIIdentityUSA::aimAtArmy( const SpecialPowerTemplate *power, Int enemyIndex
 	aim.y /= INT_TO_REAL( bestCount );
 	aim.z = TheTerrainLogic->getGroundHeight( aim.x, aim.y );
 	*target = aim;
-	m_ai->noteSuperweaponAim( target );
 	DEBUG_LOG(("AI SUPERWEAPON frame %d player %d aims '%s' at an army of %d at (%.0f,%.0f), worth %.0f%s\n", TheGameLogic->getFrame(),
 		me, power->getName().str(), bestCount, aim.x, aim.y, bestWorth, m_ai->isAtHome( &aim ) ? ", at home" : ""));
 	return TRUE;

@@ -53,7 +53,6 @@ extern "C" void AndroidRunStage(const char *state, const char *detail);
 #endif
 #include "Lib/Clock.h"
 #include <exception>
-#include <thread>		// the picture cap spins its last millisecond on std::this_thread::yield
 
 #include "Lib/WideCharFns.h"
 #include "Common/EarlyCommandLine.h"
@@ -90,6 +89,8 @@ extern "C" void AndroidCrashLogLine(const char *text);
 #include "Common/GlobalData.h"
 #include "Common/InstallFiles.h"
 #include "Common/OptionsCatalog.h"		// frameRateLimitForLevel, the picture cap's rate
+#include "Common/PictureRate.h"		// Picture_Rate_For: the one picture-rate rule, which both backends present at
+#include "Common/FramePacer.h"             // the wait that rule asks for: absolute deadlines, one authority, and its report
 #include "Common/PerfTimer.h"
 #include "Common/JobSystem.h"
 #include "Common/LogicThread.h"
@@ -139,6 +140,7 @@ extern "C" void AndroidCrashLogLine(const char *text);
 #include "GameLogic/SidesList.h"
 
 #include "GameClient/CampaignManager.h"		// -campaign
+#include "GameClient/ChallengeGenerals.h"		// -campaign with a challenge
 #include "GameClient/ChromaKeyboard.h"
 #include "GameClient/CinemaDirector.h"
 #include "GameClient/Display.h"
@@ -264,6 +266,19 @@ void initSubsystem(SUBSYSTEM*& sysref, AsciiString name, SUBSYSTEM* sys, Xfer *p
 }
 
 //-------------------------------------------------------------------------------------------------
+/** A store a faction is made of.  With -modfactions the plain load sees retail's files only, and
+	* then each mod's load under that mod's names (INI::loadModPasses); a mod's Default\ file never
+	* loads.  With no full -mod this is initSubsystem. */
+//-------------------------------------------------------------------------------------------------
+template<class SUBSYSTEM>
+void initFactionSubsystem(SUBSYSTEM*& sysref, AsciiString name, SUBSYSTEM* sys, Xfer *pXfer, const char* path1,
+													const char* path2, const char* dirpath = NULL)
+{
+	initSubsystem(sysref, name, sys, pXfer, path1, path2, dirpath);
+	INI::loadModPasses(dirpath != NULL ? dirpath : path2, pXfer, dirpath != NULL);
+}
+
+//-------------------------------------------------------------------------------------------------
 #if defined(_WIN32)
 extern HINSTANCE ApplicationHInstance;  ///< our application instance
 extern CComModule _Module;		// ATL's module, for the embedded browser's COM; nothing off Windows uses COM
@@ -359,6 +374,47 @@ static void checksumFileContents( XferCRC &xferCRC, const char *path )
 			ticksToMs( Clock_Ticks() - started ) );
 	ZH_STAGE( "INI_CRC_FILE", "ok", detail );
 	DEBUG_LOG( ( "INI CRC: %s\n", detail ) );
+}
+
+/** A mod's own models place its units' fire points, turret pivots and docks as retail's do, so two
+	* machines with the same mod INIs and different mod models (an art-only update of the mod) would join and
+	* split on the first shot.  Each mod's models go in whole, under the M<n>~ name that reaches its copy. */
+static void checksumModModels( XferCRC &xferCRC )
+{
+	for (Int mod = 0; TheGlobalData->m_modFactions && mod < (Int)TheGlobalData->m_mods.size(); ++mod)
+	{
+		FilenameList models;
+		TheFileSystem->setFocus( mod );
+		TheFileSystem->getFileListInDirectory( AsciiString( "Art\\W3D\\" ), AsciiString( "*.w3d" ), models, TRUE );
+		TheFileSystem->setFocus( FILE_FOCUS_ALL );
+		// ponytail: whole files read at every start (ShockWave's 124 MB archive); the model cache of
+		// checksumModels if a mod's start gets slow
+		for (FilenameListIter it = models.begin(); it != models.end(); ++it)
+		{
+			const char *path = it->str();
+			const char *name = strrchr( path, '\\' ) ? strrchr( path, '\\' ) + 1 : path;
+			AsciiString prefixed( std::string( path, name - path ).c_str() );
+			AsciiString modName;
+			modName.format( "M%d~%s", mod + 1, name );
+			prefixed.concat( modName );
+			checksumFileContents( xferCRC, prefixed.str() );
+		}
+		DEBUG_LOG(("MODNS M%d~ models in the INI CRC: %d\n", mod + 1, (Int)models.size()));
+	}
+}
+
+/** The same for the command buttons and sets: with -modfactions each mod's copy after retail's, as
+	* ControlBar::init loads them. */
+static void checksumFactionFile( XferCRC &xferCRC, const char *path )
+{
+	checksumFileContents( xferCRC, path );
+	for (Int mod = 0; TheGlobalData->m_modFactions && mod < (Int)TheGlobalData->m_mods.size(); ++mod)
+	{
+		TheFileSystem->setFocus( mod );
+		if (TheFileSystem->doesFileExist( path ))
+			checksumFileContents( xferCRC, path );
+		TheFileSystem->setFocus( FILE_FOCUS_ALL );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -714,13 +770,14 @@ static void startAutoSkirmish( Int numPlayersWanted )
 			continue;
 
 		const Int templateIndex = ThePlayerTemplateStore->getTemplateNumByName( sideName );
-		if (templateIndex < 0)
+		const Int pool = PlayerTemplateFromPreference( sideName );		// "Random:FactionAmerica,FactionGLA", as Skirmish.ini has it
+		if (templateIndex < 0 && pool >= PLAYERTEMPLATE_RANDOM_POOL)
 		{
 			DEBUG_LOG(("-side: slot %d asks for '%s', which is not a player template\n",
 								 s, sideName.str()));
 			return;
 		}
-		sideTemplate[ s ] = templateIndex;
+		sideTemplate[ s ] = templateIndex < 0 ? pool : templateIndex;
 	}
 
 	/* -takeover leaves the opponents' seats occupied but driverless. SLOT_TAKEOVER is written into
@@ -767,6 +824,9 @@ static void startAutoSkirmish( Int numPlayersWanted )
 			Int rating = TheGlobalData->m_autoSkirmishRating;	// hundredths
 			if ((i & 1) && TheGlobalData->m_autoSkirmishRatingOdd != AI_RATING_NONE)
 				rating = TheGlobalData->m_autoSkirmishRatingOdd;
+			// -seatrating names one seat's, over both
+			if (TheGlobalData->m_autoSkirmishSeatRating[ i ] != AI_RATING_NONE)
+				rating = TheGlobalData->m_autoSkirmishSeatRating[ i ];
 			if (rating != AI_RATING_NONE)
 			{
 				static const SlotState RUNG_STATES[ AISKILL_COUNT ] = { SLOT_EASY_AI, SLOT_MED_AI, SLOT_BRUTAL_AI };
@@ -807,6 +867,7 @@ static void startAutoSkirmish( Int numPlayersWanted )
 		slot.setHandicap( TheGlobalData->m_autoSkirmishHandicap[ i ] );
 		TheSkirmishGameInfo->setSlot( i, slot );
 	}
+	GameInfoSeatUnitsFromCommandLine( TheSkirmishGameInfo );
 	TheSkirmishGameInfo->setLocalIP( TheSkirmishGameInfo->getSlot(0)->getIP() );
 	TheSkirmishGameInfo->setMap( mapName );
 	// set on the game rather than on GameLogic, so the replay's header carries it like a lobby's would
@@ -820,6 +881,14 @@ static void startAutoSkirmish( Int numPlayersWanted )
 	// -extremeai: the Extreme AI box for an -autoskirmish run, the computers' income bonus; without it the
 	// replay's header carries EX=0
 	TheSkirmishGameInfo->setExtremeAI( findEarlyCommandLineOption( L"-extremeai" ) != NULL );
+	// -fearlessai: the Fearless AI box for an -autoskirmish run; the replay's header carries it as FA=1
+	TheSkirmishGameInfo->setFearlessAI( findEarlyCommandLineOption( L"-fearlessai" ) != NULL );
+	// -noautotunnel and -nounitrepeat: those two boxes off for an -autoskirmish run; the header carries AT=0 and UR=0
+	TheSkirmishGameInfo->setAutoTunneling( findEarlyCommandLineOption( L"-noautotunnel" ) == NULL );
+	TheSkirmishGameInfo->setUnitRepeat( findEarlyCommandLineOption( L"-nounitrepeat" ) == NULL );
+	// -noaisurrender: the AI Surrender box off for an -autoskirmish run, so no computer concedes; the
+	// replay's header carries it as AS=0
+	TheSkirmishGameInfo->setAISurrender( findEarlyCommandLineOption( L"-noaisurrender" ) == NULL );
 	// -dsmixed: Direct Strike's Mixed box for an -autoskirmish run; the replay's header carries it as MX
 	TheSkirmishGameInfo->setDirectStrikeMixed( findEarlyCommandLineOption( L"-dsmixed" ) != NULL );
 	// -aodlevel <0..6>: Art of Defense's difficulty for an -autoskirmish run, Easy without it; the replay's header carries it as AL
@@ -835,7 +904,7 @@ static void startAutoSkirmish( Int numPlayersWanted )
 	TheSkirmishGameInfo->setDeathmatchTarget( findEarlyCommandLineValue( L"-dmtarget", kothValue, sizeof( kothValue ) ) ? Deathmatch_clampTarget( atoi( kothValue ) ) : 0 );
 	TheSkirmishGameInfo->setDeathmatchMinutes( findEarlyCommandLineValue( L"-dmminutes", kothValue, sizeof( kothValue ) ) ? Deathmatch_clampMinutes( atoi( kothValue ) ) : (Int)DEATHMATCH_MINUTES_ROOM );
 	TheSkirmishGameInfo->setSuperweaponRestriction( (UnsignedShort)TheGlobalData->m_superweapons );
-	TheSkirmishGameInfo->setGameSpeedPercent( TheGlobalData->m_autoSkirmishGameSpeedPercent );
+	TheSkirmishGameInfo->setGameSpeedPercent( ClampPlayerGameSpeedPercent( TheGlobalData->m_autoSkirmishGameSpeedPercent ) );	// a room's slow pick is no skirmish speed
 	if (TheGlobalData->m_startingCash > 0)
 	{
 		Money cash;
@@ -1286,11 +1355,14 @@ void GameEngine::init( int argc, char *argv[] )
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
 
 
-		initSubsystem(TheScienceStore,"TheScienceStore", MSGNEW("GameEngineSubsystem") ScienceStore(), &xferCRC, "Data\\INI\\Default\\Science.ini", "Data\\INI\\Science.ini");
+		// -modfactions: which names each mod defines, read before any of its files load
+		if (TheGlobalData->m_modFactions)
+			TheModNamespace.scanMods();
+		initFactionSubsystem(TheScienceStore,"TheScienceStore", MSGNEW("GameEngineSubsystem") ScienceStore(), &xferCRC, "Data\\INI\\Default\\Science.ini", "Data\\INI\\Science.ini");
 		// A name EA already defined is edited in place and only the fields written here change; a new name is added
 		ini.load( AsciiString( "Data\\INI\\ScienceReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		initSubsystem(TheMultiplayerSettings,"TheMultiplayerSettings", MSGNEW("GameEngineSubsystem") MultiplayerSettings(), &xferCRC, "Data\\INI\\Default\\Multiplayer.ini", "Data\\INI\\Multiplayer.ini");
-		// The fork's player colours, after EA's eight
+		// The fork's player colours, after EA's eight (or a mod's own list)
 		ini.load( AsciiString( "Data\\INI\\MultiplayerReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
 		initSubsystem(TheTerrainTypes,"TheTerrainTypes", MSGNEW("GameEngineSubsystem") TerrainTypeCollection(), &xferCRC, "Data\\INI\\Default\\Terrain.ini", "Data\\INI\\Terrain.ini");
 		initSubsystem(TheTerrainRoads,"TheTerrainRoads", MSGNEW("GameEngineSubsystem") TerrainRoadCollection(), &xferCRC, "Data\\INI\\Default\\Roads.ini", "Data\\INI\\Roads.ini");
@@ -1315,7 +1387,7 @@ void GameEngine::init( int argc, char *argv[] )
 		//
 		// Missing music used to end the process here, with setQuitting and not one word anywhere: the
 		// game started, the window appeared for a moment and it closed again.  A player who deleted
-		// Music.big to save space got that and no way to find out
+		// Music.big to save space, or a mod that ships without music, got that and no way to find out
 		// why.  Music is not a thing the game needs to run - the audio manager already plays nothing
 		// when it has nothing - so say so in the log and carry on.
 		//
@@ -1335,10 +1407,11 @@ void GameEngine::init( int argc, char *argv[] )
 		initSubsystem(TheMessageStream,"TheMessageStream", createMessageStream(), NULL);
 		initSubsystem(TheSidesList,"TheSidesList", MSGNEW("GameEngineSubsystem") SidesList(), NULL);
 		initSubsystem(TheCaveSystem,"TheCaveSystem", MSGNEW("GameEngineSubsystem") CaveSystem(), NULL);
-		initSubsystem(TheRankInfoStore,"TheRankInfoStore", MSGNEW("GameEngineSubsystem") RankInfoStore(), &xferCRC, NULL, "Data\\INI\\Rank.ini");
+		// -modfactions: each mod's own Rank.ini, the table its factions climb (RankInfoStore::getRankInfo)
+		initFactionSubsystem(TheRankInfoStore,"TheRankInfoStore", MSGNEW("GameEngineSubsystem") RankInfoStore(), &xferCRC, NULL, "Data\\INI\\Rank.ini");
 		// Ranks 6 to 10, the talent ranks, appended after EA's five; an existing rank is edited in place
 		ini.load( AsciiString( "Data\\INI\\RankReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
-		initSubsystem(ThePlayerTemplateStore,"ThePlayerTemplateStore", MSGNEW("GameEngineSubsystem") PlayerTemplateStore(), &xferCRC, "Data\\INI\\Default\\PlayerTemplate.ini", "Data\\INI\\PlayerTemplate.ini");
+		initFactionSubsystem(ThePlayerTemplateStore,"ThePlayerTemplateStore", MSGNEW("GameEngineSubsystem") PlayerTemplateStore(), &xferCRC, "Data\\INI\\Default\\PlayerTemplate.ini", "Data\\INI\\PlayerTemplate.ini");
 		// The fork's own factions: a new name is added after EA's, an existing one is edited in place
 		ini.load( AsciiString( "Data\\INI\\PlayerTemplateReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		initSubsystem(TheParticleSystemManager,"TheParticleSystemManager", createParticleSystemManager(), NULL);
@@ -1351,7 +1424,7 @@ void GameEngine::init( int argc, char *argv[] )
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
     
     
-		initSubsystem(TheFXListStore,"TheFXListStore", MSGNEW("GameEngineSubsystem") FXListStore(), &xferCRC, "Data\\INI\\Default\\FXList.ini", "Data\\INI\\FXList.ini");
+		initFactionSubsystem(TheFXListStore,"TheFXListStore", MSGNEW("GameEngineSubsystem") FXListStore(), &xferCRC, "Data\\INI\\Default\\FXList.ini", "Data\\INI\\FXList.ini");
 		/* The fork's own detonation light, on top of EA's list.  It is a separate file rather than a
 			 loose copy of FXList.ini because a loose copy shadows the whole 190K shipped file: it goes
 			 stale against every patch, it cannot be reviewed, and - since it lands in the INI CRC below -
@@ -1359,25 +1432,22 @@ void GameEngine::init( int argc, char *argv[] )
 		TheFXListStore->setClassicDropsBlocks( TheGlobalData->m_classicGraphics );
 		ini.load( AsciiString( "Data\\INI\\FXListReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
 		TheFXListStore->setClassicDropsBlocks( FALSE );
-		initSubsystem(TheWeaponStore,"TheWeaponStore", MSGNEW("GameEngineSubsystem") WeaponStore(), &xferCRC, NULL, "Data\\INI\\Weapon.ini");
+		initFactionSubsystem(TheWeaponStore,"TheWeaponStore", MSGNEW("GameEngineSubsystem") WeaponStore(), &xferCRC, NULL, "Data\\INI\\Weapon.ini");
 		/* Weapons of the fork's own that BalanceReforged.ini hands out.  It cannot add one, and borrowing
-			 one of EA's that nothing fires broke whenever a Weapon.ini left it out (the Paladin found no
-			 infantry laser and crashed); a new name here exists whatever Weapon.ini loaded. */
+			 one of EA's that nothing fires broke under a mod whose Weapon.ini leaves it out (Contra's Paladin
+			 found no infantry laser and crashed); a new name here exists whatever Weapon.ini loaded. */
 		ini.load( AsciiString( "Data\\INI\\WeaponReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
-		/* Turkiye's own weapons.  OVERWRITE rather than MULTIFILE: a patch file may only edit a weapon
-			 that exists, and every one of these is new. */
-		ini.load( AsciiString( "Data\\INI\\TurkiyeWeaponReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
-		initSubsystem(TheObjectCreationListStore,"TheObjectCreationListStore", MSGNEW("GameEngineSubsystem") ObjectCreationListStore(), &xferCRC, "Data\\INI\\Default\\ObjectCreationList.ini", "Data\\INI\\ObjectCreationList.ini");
+		initFactionSubsystem(TheObjectCreationListStore,"TheObjectCreationListStore", MSGNEW("GameEngineSubsystem") ObjectCreationListStore(), &xferCRC, "Data\\INI\\Default\\ObjectCreationList.ini", "Data\\INI\\ObjectCreationList.ini");
 		/* Lists EA left out or got wrong, before any object names one: a list parsed again is cleared
 			 and replaced whole, and a new name is simply added. */
 		ini.load( AsciiString( "Data\\INI\\ObjectCreationListReforged.ini" ), INI_LOAD_OVERWRITE, &xferCRC );
-		initSubsystem(TheLocomotorStore,"TheLocomotorStore", MSGNEW("GameEngineSubsystem") LocomotorStore(), &xferCRC, NULL, "Data\\INI\\Locomotor.ini");
-		initSubsystem(TheSpecialPowerStore,"TheSpecialPowerStore", MSGNEW("GameEngineSubsystem") SpecialPowerStore(), &xferCRC, "Data\\INI\\Default\\SpecialPower.ini", "Data\\INI\\SpecialPower.ini");
+		initFactionSubsystem(TheLocomotorStore,"TheLocomotorStore", MSGNEW("GameEngineSubsystem") LocomotorStore(), &xferCRC, NULL, "Data\\INI\\Locomotor.ini");
+		initFactionSubsystem(TheSpecialPowerStore,"TheSpecialPowerStore", MSGNEW("GameEngineSubsystem") SpecialPowerStore(), &xferCRC, "Data\\INI\\Default\\SpecialPower.ini", "Data\\INI\\SpecialPower.ini");
 		/* Powers edited in place (a scan Frenzy should not give) and the Demolitions General's own
 			 Rebel Ambush, before any object names one. */
 		ini.load( AsciiString( "Data\\INI\\SpecialPowerReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
-		initSubsystem(TheDamageFXStore,"TheDamageFXStore", MSGNEW("GameEngineSubsystem") DamageFXStore(), &xferCRC, NULL, "Data\\INI\\DamageFX.ini");
-		initSubsystem(TheArmorStore,"TheArmorStore", MSGNEW("GameEngineSubsystem") ArmorStore(), &xferCRC, NULL, "Data\\INI\\Armor.ini");
+		initFactionSubsystem(TheDamageFXStore,"TheDamageFXStore", MSGNEW("GameEngineSubsystem") DamageFXStore(), &xferCRC, NULL, "Data\\INI\\DamageFX.ini");
+		initFactionSubsystem(TheArmorStore,"TheArmorStore", MSGNEW("GameEngineSubsystem") ArmorStore(), &xferCRC, NULL, "Data\\INI\\Armor.ini");
 		initSubsystem(TheBuildAssistant,"TheBuildAssistant", MSGNEW("GameEngineSubsystem") BuildAssistant, NULL);
 
 
@@ -1390,7 +1460,7 @@ void GameEngine::init( int argc, char *argv[] )
 
 
 
-		initSubsystem(TheThingFactory,"TheThingFactory", createThingFactory(), &xferCRC, "Data\\INI\\Default\\Object.ini", NULL, "Data\\INI\\Object");
+		initFactionSubsystem(TheThingFactory,"TheThingFactory", createThingFactory(), &xferCRC, "Data\\INI\\Default\\Object.ini", NULL, "Data\\INI\\Object");
 		/* The fork's balance, written over EA's numbers after every object, weapon and armor exists.
 			 MULTIFILE edits a template in place and leaves every field the file does not name as EA
 			 wrote it, so the file holds the changes and nothing else; an Armor block still replaces
@@ -1399,8 +1469,6 @@ void GameEngine::init( int argc, char *argv[] )
 		/* Mistakes in EA's data for the nine generals, patched the same way: a copy that missed the
 			 original's change, a wrong faction's sound, an icon naming an upgrade that does not exist. */
 		ini.load( AsciiString( "Data\\INI\\FixesReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
-		// Turkiye's objects, reskins of the American ones, so they come after the balance and fixes they copy
-		ini.load( AsciiString( "Data\\INI\\TurkiyeReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		// Small Map's buildable derrick, an ObjectReskin of EA's (SMALL-MAP-MODE.md)
 		ini.load( AsciiString( "Data\\INI\\SmallMapReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		// The general's talents, ranks 6 to 10: each card a science and whatever it grants
@@ -1420,7 +1488,7 @@ void GameEngine::init( int argc, char *argv[] )
 	#endif/////////////////////////////////////////////////////////////////////////////////////////////
     
     
-		initSubsystem(TheUpgradeCenter,"TheUpgradeCenter", MSGNEW("GameEngineSubsystem") UpgradeCenter, &xferCRC, "Data\\INI\\Default\\Upgrade.ini", "Data\\INI\\Upgrade.ini");
+		initFactionSubsystem(TheUpgradeCenter,"TheUpgradeCenter", MSGNEW("GameEngineSubsystem") UpgradeCenter, &xferCRC, "Data\\INI\\Default\\Upgrade.ini", "Data\\INI\\Upgrade.ini");
 		// An upgrade parsed again is edited in place, so this file names only what changes
 		ini.load( AsciiString( "Data\\INI\\UpgradeReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		/* Command buttons and sets, which the AI, the scripts and the build checks read: logic's, so
@@ -1441,11 +1509,16 @@ void GameEngine::init( int argc, char *argv[] )
 
 	
 		initSubsystem(TheAI,"TheAI", MSGNEW("GameEngineSubsystem") AI(), &xferCRC,  "Data\\INI\\Default\\AIData.ini", "Data\\INI\\AIData.ini");
+		/* -modfactions: each mod's sides' build lists and skill sets, under "M<n>~<side>".  Unlike the
+			 other faction files this one reads the mod's Default\ copy too: ShockWave and The End of Days
+			 keep their whole AIData there, as retail does, and End of Days' AIData.ini is an empty block. */
+		INI::loadModPasses( "Data\\INI\\Default\\AIData.ini", &xferCRC );
+		INI::loadModPasses( "Data\\INI\\AIData.ini", &xferCRC );
 		// SideInfo and SkirmishBuildList for the fork's factions: a side named again is edited, a new one added
 		ini.load( AsciiString( "Data\\INI\\AIDataReforged.ini" ), INI_LOAD_MULTIFILE, &xferCRC );
 		initSubsystem(TheGameLogic,"TheGameLogic", createGameLogic(), NULL);
 		initSubsystem(TheTeamFactory,"TheTeamFactory", MSGNEW("GameEngineSubsystem") TeamFactory(), NULL);
-		initSubsystem(TheCrateSystem,"TheCrateSystem", MSGNEW("GameEngineSubsystem") CrateSystem(), &xferCRC, "Data\\INI\\Default\\Crate.ini", "Data\\INI\\Crate.ini");
+		initFactionSubsystem(TheCrateSystem,"TheCrateSystem", MSGNEW("GameEngineSubsystem") CrateSystem(), &xferCRC, "Data\\INI\\Default\\Crate.ini", "Data\\INI\\Crate.ini");
 		initSubsystem(ThePlayerList,"ThePlayerList", MSGNEW("GameEngineSubsystem") PlayerList(), NULL);
 		initSubsystem(TheRecorder,"TheRecorder", createRecorder(), NULL);
 		initSubsystem(TheRadar,"TheRadar", createRadar(), NULL);
@@ -1503,13 +1576,14 @@ void GameEngine::init( int argc, char *argv[] )
 
 		// TheCommandStore parses these without the checksum, and the AI builds and hunts from them
 		checksumFileContents( xferCRC, "Data\\INI\\Default\\CommandButton.ini" );
-		checksumFileContents( xferCRC, "Data\\INI\\CommandButton.ini" );
-		checksumFileContents( xferCRC, "Data\\INI\\CommandSet.ini" );
+		checksumFactionFile( xferCRC, "Data\\INI\\CommandButton.ini" );
+		checksumFactionFile( xferCRC, "Data\\INI\\CommandSet.ini" );
 		checksumFileContents( xferCRC, "Data\\INI\\CommandSetReforged.ini" );
 		// TheChallengeGenerals loads it without the checksum, and its StartsEnabled decides the Random
 		// pool's candidates and whether a seat gets its starting buildings (GameLogic::startNewGame)
 		checksumFileContents( xferCRC, "Data\\INI\\ChallengeMode.ini" );
 		checksumModels( xferCRC );
+		checksumModModels( xferCRC );
 
 		xferCRC.close();
 		TheWritableGlobalData->m_iniCRC = xferCRC.getCRC();
@@ -1599,6 +1673,27 @@ void GameEngine::init( int argc, char *argv[] )
 			TheCampaignManager->setGameDifficulty( DIFFICULTY_NORMAL );
 			if (TheCampaignManager->getCurrentMission())
 				TheWritableGlobalData->m_initialFile = TheCampaignManager->getCurrentMap();
+			// a challenge plays its general's army in slot 0, as the challenge menu sets it (setGeneralCampaign)
+			const Campaign *campaign = TheCampaignManager->getCurrentCampaign();
+			const GeneralPersona *persona = campaign && campaign->m_isChallengeCampaign && TheChallengeGenerals
+				? TheChallengeGenerals->getPlayerGeneralByCampaignName( campaign->m_name ) : NULL;
+			const Int templateNum = persona ? ThePlayerTemplateStore->getTemplateNumByName( persona->getPlayerTemplateName() ) : -1;
+			if (templateNum >= 0)
+			{
+				TheChallengeGenerals->setCurrentPlayerTemplateNum( templateNum );
+				// the challenge menu's setup of its game (ChallengeMenuInit), which no menu ran here
+				if (TheChallengeGameInfo == NULL)
+					TheChallengeGameInfo = NEW SkirmishGameInfo;
+				TheChallengeGameInfo->init();
+				TheChallengeGameInfo->clearSlotList();
+				TheChallengeGameInfo->reset();
+				TheChallengeGameInfo->enterGame();
+				TheChallengeGameInfo->setMap( TheCampaignManager->getCurrentMap() );
+				GameSlot slot;
+				slot.setState( SLOT_PLAYER, ThePlayerTemplateStore->getNthPlayerTemplate( templateNum )->getDisplayName() );
+				slot.setPlayerTemplate( templateNum );
+				TheChallengeGameInfo->setSlot( 0, slot );
+			}
 			DEBUG_LOG(("-campaign: %s %s -> '%s'\n", TheGlobalData->m_initialCampaign.str(),
 				TheGlobalData->m_initialMission.str(), TheGlobalData->m_initialFile.str()));
 		}
@@ -1652,16 +1747,18 @@ void GameEngine::init( int argc, char *argv[] )
 		}
 
 		// 
-		if (TheMapCache && TheGlobalData->m_shellMapOn)
+		// the menus' map Options picked (MenuBackground): Zero Hour's, the base game's or a mod's
 		{
-			AsciiString lowerName = TheGlobalData->m_shellMapName;
-			lowerName.toLower();
-
-			MapCache::const_iterator it = TheMapCache->find(lowerName);
-			if (it == TheMapCache->end())
-			{
+			OptionPreferences pref;
+			OptionPreferences::const_iterator picked = pref.find( "MenuBackground" );
+			Shell_useMenuBackground( picked != pref.end() ? picked->second : AsciiString() );
+		}
+		if (TheMapCache && TheGlobalData->m_shellMapOn && TheMapCache->findMap( TheGlobalData->m_shellMapName ) == NULL)
+		{
+			// a picked map that does not load gives way to Zero Hour's before the menus go dark
+			Shell_useMenuBackground( AsciiString() );
+			if (TheMapCache->findMap( TheGlobalData->m_shellMapName ) == NULL)
 				TheWritableGlobalData->m_shellMapOn = FALSE;
-			}
 		}
 
 		if(!TheGlobalData->m_playIntro)
@@ -1730,7 +1827,7 @@ void GameEngine::init( int argc, char *argv[] )
 		throw;
 #else
 		AsciiString why;
-		why.format("GameEngine::init failed with INI error 0x%08x: game data names something that is not there or cannot be used.", (UnsignedInt)code);
+		why.format("GameEngine::init failed with INI error 0x%08x: game data (a mod's INI?) names something that is not there or cannot be used.", (UnsignedInt)code);
 		RELEASE_CRASH((why.str()));
 #endif
 	}
@@ -1913,11 +2010,20 @@ Int GameEngine_matchFramesPerSecond( void )
 	return fps > 1000 ? 1000 : fps;
 }
 
+Int GameEngine_roomFramesPerSecond( Int roomSpeedPercent )
+{
+	const Int fps = GameEngine_matchFramesPerSecond();
+	if (!GameSpeed_isRoomSlow( roomSpeedPercent ))
+		return fps;
+	const Int slowed = ( fps * roomSpeedPercent + RETAIL_GAME_SPEED_PERCENT / 2 ) / RETAIL_GAME_SPEED_PERCENT;
+	return slowed > 0 ? slowed : 1;
+}
+
 void GameEngine_appendNewGameRates( GameMessage *msg, Int gameSpeedPercent )
 {
 	DEBUG_ASSERTCRASH( msg->getArgumentCount() == 3, ("MSG_NEW_GAME's rates go after its mode, difficulty and rank points") );
-	msg->appendIntegerArgument( GameEngine_matchFramesPerSecond() );
-	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( gameSpeedPercent ) );
+	msg->appendIntegerArgument( GameEngine_roomFramesPerSecond( gameSpeedPercent ) );
+	msg->appendIntegerArgument( ClampPlayerGameSpeedPercent( GameSpeed_ofRoomPick( gameSpeedPercent ) ) );
 }
 
 Int GameEngine_missionFramesPerSecond( Int askedRetailFps, Int matchFps )
@@ -1962,11 +2068,11 @@ static Bool lastPassWasFast( void );	// below, beside s_passWasFast
 	 recorded (or the speed keys' share of that), so their animations follow the pacer as a mission's do,
 	 both ways.  A pass that ran a tick a pass (replay fast-forward, a seek, -turbo, -headless) has no
 	 pacer and keeps the wall clock, 1, so a -turbo proof shot keeps its animation phase.  A network game
-	 keeps the native tick. */
+	 follows its room's rate the same way: the native tick, or fewer at a room's slow pick (0.5x is 15). */
 Real GameEngine_missionTimeRate( void )
 {
-	if (TheGameLogic == NULL || TheNetwork != NULL || lastPassWasFast()
-			|| !( TheGameLogic->isInSinglePlayerGame() || TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() ))
+	if (TheGameLogic == NULL || lastPassWasFast()
+			|| !( TheNetwork != NULL || TheGameLogic->isInSinglePlayerGame() || TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() ))
 		return 1.0f;
 	const Int fps = pacedFramesPerSecond( TheGameEngine->getFramesPerSecondLimit() );
 	return fps > 0 ? (Real)fps / (Real)LOGICFRAMES_PER_SECOND : 1.0f;
@@ -2216,6 +2322,7 @@ public:
 	Real worstMS( void ) const { return m_worstMS; }
 	UnsignedInt worstAtFrame( void ) const { return m_worstAtFrame; }
 	Real meanMS( void ) const { return m_count ? (Real)(m_sumMS / m_count) : 0.0f; }
+	double totalMS( void ) const { return m_sumMS; }
 
 	/** The bucket boundary at or below which `fraction` of the frames fall.  Reported as the top of
 		the bucket, so it never claims a frame was faster than it was. */
@@ -2261,6 +2368,32 @@ const Real FrameTimeHistogram::BUCKET_MS = 0.25f;
 static FrameTimeHistogram theFrameTimes;
 static FrameTimeHistogram theLogicTimes;
 static Bool theFrameTimesStarted = FALSE;
+
+static FrameTimeHistogram theLowWindow;		///< the pictures since the 1% low was last read off
+static Int theLowFramesPerSecond = 0;
+
+Int GameEngine_lowFramesPerSecond( void )
+{
+	return theLowFramesPerSecond;
+}
+
+void GameEngine_noteLowPicture( Real ms, Bool inMatch )
+{
+	const double WINDOW_MS = 5000.0;
+	const Real FASTER_SHARE = 0.99f;		// of the pictures, faster than the one the low is read off
+
+	if( !inMatch )
+	{
+		theLowWindow.reset();
+		theLowFramesPerSecond = 0;
+		return;
+	}
+	theLowWindow.note( ms, 0 );
+	if( theLowWindow.totalMS() < WINDOW_MS )
+		return;
+	theLowFramesPerSecond = REAL_TO_INT( 1000.0f / theLowWindow.percentileMS( FASTER_SHARE ) + 0.5f );
+	theLowWindow.reset();
+}
 
 /* The pass split the way a logic thread would split it (docs/plans/LOGIC-THREAD.md, phase 0).
 	 A pass that ran a tick and one that did not are two different frames, and the mixed tail hides
@@ -2328,7 +2461,9 @@ void GameEngine_noteFrameTime( Real ms, UnsignedInt logicFrame )
 		 own from the first frame onwards, whether or not the histogram has started.  Read it beside
 		 SLOW LOGIC FRAME: a long pass with no logic line under it was spent on the client side. */
 	const Real SLOW_PASS_MS = 25.0f;
-	if( ms > SLOW_PASS_MS && TheGameLogic && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame() )
+	const Bool inMatch = TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame();
+	GameEngine_noteLowPicture( ms, inMatch && TheGameLogic->getFrame() > 0 );
+	if( ms > SLOW_PASS_MS && inMatch )
 	{
 		/* A crowd over the bar every pass used to write and fflush a line 30 times
 			 a second. Once a second is enough to see the pass is still slow. */
@@ -2999,6 +3134,46 @@ static void updateShellScreenShot( void )
 	}
 }
 
+/* What every army of an unattended run was made of, whoever made it: factory, special power or script.
+ * The score keeper's own list leaves out what scores nothing, and a mod's stray object (a cinematic
+ * extra, a dummy) is exactly that. */
+struct ArmyEntry
+{
+	std::set< ObjectID > seen;		///< every one of the template ever seen alive
+	AsciiString madeBy;						///< what made the first one, "-" when nothing alive did
+};
+typedef std::map< std::pair< Int, AsciiString >, ArmyEntry > ArmyCensus;
+static ArmyCensus s_armyCensus;
+
+static void countArmies( void )
+{
+	for (Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject())
+	{
+		const Player *owner = obj->getControllingPlayer();
+		if (obj->isKindOf( KINDOF_PROJECTILE ) || !owner->isPlayableSide() || owner->isPlayerObserver())
+			continue;
+		ArmyEntry &entry = s_armyCensus[ std::make_pair( owner->getPlayerIndex(), obj->getTemplate()->getName() ) ];
+		if (entry.seen.empty())
+		{
+			const Object *producer = TheGameLogic->findObjectByID( obj->getProducerID() );
+			entry.madeBy = producer ? producer->getTemplate()->getName() : AsciiString( "-" );
+		}
+		entry.seen.insert( obj->getID() );
+	}
+}
+
+static void logArmies( void )
+{
+	for (ArmyCensus::const_iterator it = s_armyCensus.begin(); it != s_armyCensus.end(); ++it)
+	{
+		const ThingTemplate *thing = TheThingFactory->findTemplate( it->first.second );
+		AsciiString shown;
+		shown.translate( thing->getDisplayName() );
+		DEBUG_LOG(("HEADLESS ARMY %d %d %s from %s cost %d %s\n", it->first.first, (Int)it->second.seen.size(),
+							 it->first.second.str(), it->second.madeBy.str(), thing->friend_getBuildCost(), shown.str()));
+	}
+}
+
 static void updateHeadlessRun( void )
 {
 	/* -autoskirmish counts as unattended even when it draws.  THREADING-ROADMAP.md section 0 step 4
@@ -3073,6 +3248,17 @@ static void updateHeadlessRun( void )
 
 	const UnsignedInt frame = TheGameLogic->getFrame();
 
+	/* The wall clock restarts on the match's first tick.  The pass that set it is still in frame 0,
+		 and a drawn run loads its templates and models after it: 11 s on Twilight Flame with 1,443
+		 units, which made a match that ticked 30 a second all along report 26 logic fps. */
+	static Bool runClockOnFirstTick = FALSE;
+	if (!runClockOnFirstTick && frame > runStartFrame)
+	{
+		runClockOnFirstTick = TRUE;
+		runStartTime = Clock_Milliseconds();
+		runStartFrame = frame;
+	}
+
 	// -directorrecord's scouting pass: a headless run of the same match counting its fights
 	if (scouting)
 		TheObserverCamera.scout();
@@ -3124,6 +3310,33 @@ static void updateHeadlessRun( void )
 									p->countObjects( MAKE_KINDOF_MASK( KINDOF_AIRCRAFT ), nothing );
 			if (units > peakUnits[ i ])
 				peakUnits[ i ] = units;
+		}
+		countArmies();
+	}
+
+	// -modfactions: whose objects each side is made of, ten seconds in
+	if (TheGlobalData->m_modFactions && frame == 300)
+	{
+		Int total[ MAX_PLAYER_COUNT ] = { 0 }, namespaced[ MAX_PLAYER_COUNT ] = { 0 };
+		AsciiString example[ MAX_PLAYER_COUNT ];
+		for (Object *obj = TheGameLogic->getFirstObject(); obj != NULL; obj = obj->getNextObject())
+		{
+			const Int index = obj->getControllingPlayer()->getPlayerIndex();
+			++total[ index ];
+			if (strchr( obj->getTemplate()->getName().str(), '~' ) != NULL)
+			{
+				++namespaced[ index ];
+				if (example[ index ].isEmpty())
+					example[ index ] = obj->getTemplate()->getName();
+			}
+		}
+		for (Int i = 0; i < ThePlayerList->getPlayerCount() && i < MAX_PLAYER_COUNT; ++i)
+		{
+			Player *p = ThePlayerList->getNthPlayer( i );
+			if (!p->isPlayableSide() || p->isPlayerObserver())
+				continue;
+			DEBUG_LOG(("MODNS frame %d player %d plays %s: %d objects, %d of them a mod's, e.g. %s\n", frame, i,
+								 p->getPlayerTemplate()->getName().str(), total[ i ], namespaced[ i ], example[ i ].str()));
 		}
 	}
 
@@ -3277,6 +3490,7 @@ static void updateHeadlessRun( void )
 		if (p->isSkirmishAIPlayer())
 			p->logAIPersonaSummary();
 	}
+	logArmies();
 
 	/* The score screen's graphs as numbers, for whatever reads a match afterwards (the Bot Cup's
 		 overlays): every sample, every player's build order and every event, one line each, the
@@ -3369,6 +3583,10 @@ void GameEngine::planLogicPass( LogicPassPlan &plan )
 	Bool fastMode = TheGlobalData->m_TiVOFastMode && TheGameLogic->isInReplayGame();
 #endif
 	fastMode = fastMode || TheTacticalView->getTimeMultiplier() > 1 || TheScriptEngine->isTimeFast();
+
+	/* Space in a mission's scripted scene: the scene a logic frame a pass until it hands the controls back.
+		 A single-player mission alone, so no network owns the clock (CutsceneSkip_available). */
+	fastMode = fastMode || CutsceneSkip_active();
 
 	/* -headless has no picture to pace the tick against and nobody watching it go by, so it runs
 		 a logic frame every pass and the match plays out as fast as the machine manages.  Same
@@ -3918,98 +4136,69 @@ extern HWND ApplicationHWnd;
 	 a pass a tick is always there to be had; the pacer runs
 	 the ticks on the wall clock and catches up in a pass, and a wait outside it moves none of them.
 	 None at all for -noFPSLimit and for a pass that ran a logic frame a pass (-headless, -turbo, a
-	 replay's fast-forward, -video): those want every pass they can get. */
+	 replay's fast-forward, -video): those want every pass they can get.
+
+	 The rule itself is Common/PictureRate.h.  It is the only picture-rate rule in the engine, and it
+	 is the rate both renderers present at, because both present inside update() and return here: a
+	 device must not hold a second cap of its own. */
 static const Int SHELL_FRAME_RATE_CAP = 60;
 
 static Int renderCapFramesPerSecond( Int logicFps )
 {
-	if (TheGlobalData->m_noFrameRateCap || TheGlobalData->m_headless || TheGlobalData->m_turbo || s_passWasFast)
-		return 0;
-	Int fps = frameRateLimitForLevel( TheGlobalData->m_frameRateLimit );
-	if (fps == 0 && (!TheGameLogic->isInGame() || TheGameLogic->isInShellGame()))
-		fps = SHELL_FRAME_RATE_CAP;
-	if (fps > 0 && fps < logicFps)
-		fps = logicFps;
-	return fps;
+	PictureRateLimit limit;
+	limit.noCap = TheGlobalData->m_noFrameRateCap;
+	limit.headless = TheGlobalData->m_headless;
+	limit.turbo = TheGlobalData->m_turbo;
+	limit.fastPass = s_passWasFast;
+	limit.inGame = TheGameLogic->isInGame();
+	limit.inShell = TheGameLogic->isInShellGame();
+	limit.optionFps = frameRateLimitForLevel( TheGlobalData->m_frameRateLimit );
+	limit.logicFps = logicFps;
+	limit.shellCap = SHELL_FRAME_RATE_CAP;
+	return Picture_Rate_For( limit );
 }
 
-/* Hold the thread until the tick clock reads `deadline`.  A sleep cannot hit a point in time: Sleep(1)
-	 under a 1 ms timer period still ends anywhere up to 2 ms late, a whole eighth of a 144 Hz picture.
-	 So the wait sleeps to a millisecond short of it on a high resolution waitable timer (Windows 10
-	 1803 on; an older Windows gets the plain one), then yields the thread until the clock gets there. */
-#if defined(_WIN32) && !defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-
-static void sleepForTicks( Int64 sleepTicks )
+/* The wait itself is Common/FramePacer's, which is where an absolute deadline on an exact grid, the
+         adaptive sleep and the missed-slot recovery live - and where they can be tested without a display
+         (Tests/test_frame_pacing.cpp).  Two things stay here because they are the engine's:
+           - the rate, which is renderCapFramesPerSecond above, the one picture-rate rule;
+           - the network.  The wait used to service the socket in millisecond slices, and it still does: a
+             network match reads and writes once a pass, so a wait that held every packet for what was left
+             of the picture cost srtt and run-ahead (up to 17 ms a hop at 60). */
+static void serviceNetworkDuringCapWait( void *context )
 {
-	const Int64 perSecond = Clock_Ticks_Per_Second();
-	if (sleepTicks > 0)
-	{
-#if defined(_WIN32)
-		static HANDLE timer = NULL;
-		if (timer == NULL)
-			timer = CreateWaitableTimerExW( NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS );
-		if (timer == NULL)
-			timer = CreateWaitableTimerW( NULL, TRUE, NULL );
-		LARGE_INTEGER due;
-		due.QuadPart = -(LONGLONG)( sleepTicks * 10000000 / perSecond );	// relative, in 100 ns
-		SetWaitableTimer( timer, &due, 0, NULL, NULL, FALSE );
-		WaitForSingleObject( timer, INFINITE );
-#else
-		std::this_thread::sleep_for( std::chrono::nanoseconds( sleepTicks * 1000000000 / perSecond ) );
-#endif
-	}
+        (void)context;
+        if (TheNetwork != NULL)
+                TheNetwork->serviceSockets();
 }
 
-static void waitForTicks( Int64 deadline )
+static void logFramePacingLine( const char *line )
 {
-	sleepForTicks( deadline - Clock_Ticks() - Clock_Ticks_Per_Second() / 1000 );
-	while (Clock_Ticks() < deadline)
-		std::this_thread::yield();
+        DEBUG_LOG(( "%s", line ));
 }
 
-/** Wait out what is left of this picture's share of a second, after the present and before the next
-	* pass reads the input.  The next deadline steps on from the last, so a picture that ran late is
-	* paid back by the next one's shorter wait; one more than a whole picture late starts the count again. */
+/** Wait out what is left of this picture's share of a second, after the present and before the next pass
+        * reads the input, and report the pacing when it is asked for (ZH_FRAME_PACING=1). */
 static void waitForRenderCap( Int logicFps )
 {
-	static Int64 s_nextPicture = 0;
-	static Int s_loggedCap = -1;
-	const Int fps = renderCapFramesPerSecond( logicFps );
-	if (fps != s_loggedCap)
-	{
-		DEBUG_LOG(( "RENDER CAP %d pictures a second%s\n", fps, fps == 0 ? " (none)" : "" ));
-		s_loggedCap = fps;
-	}
-	if (fps <= 0)
-	{
-		s_nextPicture = 0;
-		return;
-	}
-	const Int64 period = Clock_Ticks_Per_Second() / fps;
-	const Int64 now = Clock_Ticks();
-	if (s_nextPicture == 0 || now - s_nextPicture > period)
-		s_nextPicture = now;
-	else if (now < s_nextPicture)
-	{
-		/* A network game read and wrote its socket once a pass, so the cap's wait held every packet,
-			 acks too, for what was left of the picture: up to 17 ms a hop at 60, in the srtt and so in
-			 the run-ahead, and never seen by a -noFPSLimit measurement.  The wait goes in millisecond
-			 slices with the socket serviced between them (Network::serviceSockets), the first one as
-			 the wait begins, which announces the frame the pass just ran. */
-		if (TheNetwork != NULL)
-		{
-			const Int64 ms = Clock_Ticks_Per_Second() / 1000;
-			for (Int64 t = now; s_nextPicture - t > 2 * ms; t = Clock_Ticks())
-			{
-				TheNetwork->serviceSockets();
-				sleepForTicks( ms );
-			}
-		}
-		waitForTicks( s_nextPicture );
-	}
-	s_nextPicture += period;
+        static Bool s_logInstalled = FALSE;
+        static Int s_loggedCap = -1;
+        if (!s_logInstalled)
+        {
+                s_logInstalled = TRUE;
+                FramePacer_SetLog( logFramePacingLine );
+        }
+        const Int fps = renderCapFramesPerSecond( logicFps );
+        if (fps != s_loggedCap)
+        {
+                DEBUG_LOG(( "RENDER CAP %d pictures a second%s\n", fps, fps == 0 ? " (none)" : "" ));
+                s_loggedCap = fps;
+        }
+        zh_frame_pace::FramePaceService service = NULL;
+        if (TheNetwork != NULL)
+                service = serviceNetworkDuringCapWait;
+        FramePacer_WaitForNextPicture( fps, service, NULL );
+        FramePacer_Tick();
 }
 
 /** -----------------------------------------------------------------------------------------------
@@ -4096,7 +4285,7 @@ void GameEngine::execute( void )
 					{
 					}
 					/* A C++ throw carries no exception record, so the report's "Last error" stayed empty
-						 and named nothing (crash reports 1194 and 1198).  Say
+						 and named nothing (crash reports 1194 and 1198, both Shockwave Chaos matches).  Say
 						 what was thrown; a fault the SEH translator dumped keeps the old reason. */
 					char why[ 160 ];
 					try
@@ -4112,10 +4301,10 @@ void GameEngine::execute( void )
 						snprintf( why, sizeof(why), "Uncaught ErrorCode 0x%08x in GameEngine::update", (UnsignedInt)ec );
 					}
 					// The INI_* codes are an unnamed enum, so the ErrorCode catch does not take them: a
-					// module meeting data it cannot use threw one at a map load (reports 1893-1899).
+					// module meeting data it cannot use threw one at a mod's map load (reports 1893-1899).
 					catch (decltype(INI_INVALID_DATA) code)
 					{
-						snprintf( why, sizeof(why), "Uncaught INI error 0x%08x in GameEngine::update: game data names something that is not there or cannot be used", (UnsignedInt)code );
+						snprintf( why, sizeof(why), "Uncaught INI error 0x%08x in GameEngine::update: game data (a mod's INI?) names something that is not there or cannot be used", (UnsignedInt)code );
 					}
 					catch (XferStatus status)
 					{

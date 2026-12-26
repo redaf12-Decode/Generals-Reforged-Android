@@ -60,6 +60,9 @@
 class DX11DeviceClass;
 
 #include "postprocess.h"
+#include "zhr_dlss.h"
+
+class DX11DlssClass;
 
 // Bloom's threshold and strength in the scene's own units, where one is white, what an additive
 // draw into the scene is multiplied by (DX11BackendClass::Set_Additive_Gain) and how many pairs
@@ -94,6 +97,35 @@ float DX11Post_Additive_Gain();
 // is the whole of it.  The game sets it every frame from the LightingStyle option.  A chain that
 // does not start with bloom keeps its scene in eight bits and is never graded.
 void DX11Post_Set_Grade(float amount);
+
+// The one sample sharpen's amount, 0 to 1 (0.35 unless set), and how a render scale below 100 comes
+// up: DX11_UPSCALE_BILINEAR, DX11_UPSCALE_EASU (unless set) or DX11_UPSCALE_DLSS, which also runs at
+// 100 as anti-aliasing and falls back to EASU where DLSS cannot run.  Read by the next frame's chain.
+enum DX11Upscale
+{
+	DX11_UPSCALE_BILINEAR = 0,
+	DX11_UPSCALE_EASU = 1,
+	DX11_UPSCALE_DLSS = 2,
+};
+void DX11Post_Set_Sharpen(float amount);
+void DX11Post_Set_Upscaler(int upscale);
+int DX11Post_Upscaler();
+
+// Depth of field on the tone mapped frame, before the anti-aliasing.  LENS blurs by how far a pixel
+// lies from the eye distance at the screen's centre (cutscenes, the freecam, the menu's map), TILT
+// the top and bottom of the screen alone, a little (play).  The game sets the mode every frame;
+// Direct3D11_Finish_Scene hands the depth's way back to eye distance, 1 / (raw * scale + offset), or
+// zeros on a frame with no world, which draws none.  A caller that knows what it looks at hands LENS the
+// eye distance it holds and how far before and behind it stays sharp; nought finds the centre's.
+enum DX11DepthOfField
+{
+	DX11_DEPTH_OF_FIELD_OFF = 0,
+	DX11_DEPTH_OF_FIELD_LENS = 1,
+	DX11_DEPTH_OF_FIELD_TILT = 2,
+};
+void DX11Post_Set_Depth_Of_Field(int mode, float focus = 0.0f, float sharp = 0.0f);
+int DX11Post_Depth_Of_Field();
+void DX11Post_Set_Eye_From_Depth(float scale, float offset);
 
 // The Internal HDR Tone Mapping option: the half float scene comes down to eight bits through
 // wide_curve instead of tone_curve, wherever a match's frame does (the bloom composite and the plain
@@ -225,6 +257,13 @@ public:
 	// finished.
 	bool Run_Chain();
 
+	// This frame's DLSS and what it reads beside the frame (depth, motion, jitter, reset), or NULL for
+	// none: the chain then leaves FXAA out and DLSS takes the frame to the display size in place of EASU.
+	// Set before Run_Chain, every frame.
+	void Set_Temporal(DX11DlssClass * dlss, const ZhrDlssFrame & inputs);
+	// Whether the last chain went through DLSS, for the log.
+	bool Drew_With_Dlss() const { return DlssDrew; }
+
 	// The scene into the swap chain with no effect over it, for a frame nobody ran the chain on: a
 	// menu, a loading screen.  Without this a frame that never reached the world would sit in the
 	// offscreen texture and the screen would stay black.  A half float scene still goes through the
@@ -254,6 +293,10 @@ public:
 	void Load_Haze_Program(const void * bytecode, SIZE_T size);
 	// The same program compiled here, past any cache, for a caller without the backend (the tests).
 	void Compile_Haze_Program();
+	// The depth of field's program, loaded the way the haze's is: the first frame that wants it.
+	bool Wants_Depth_Of_Field_Program() const;
+	const char * Depth_Of_Field_Program_Source() const;
+	void Load_Depth_Of_Field_Program(const void * bytecode, SIZE_T size);
 
 	// The same again for the Atmosphere option's sky, over the whole frame before anything is drawn
 	// on it, and its fade, over the haze.
@@ -415,6 +458,9 @@ private:
 		bool World;
 		// The Atmosphere option's: its own constants in the haze's slots, the sky at t3 and s1.
 		bool Atmosphere;
+		// The depth of field's: its eye distance and blur sizes in Tuning, its mode in BlurDirection.  The
+		// share of the lens's blur this pass takes, zero for every other pass.
+		float LensBlur;
 		// The bright pass's saturation (DX11Post_Set_Bloom), zero for every other pass.
 		float Saturation;
 		// The composite's clarity strength, or in a blur pass one when it carries the clarity's
@@ -446,10 +492,18 @@ private:
 	// samples resolved into SceneResolve, which is done again on every call.
 	ID3D11ShaderResourceView * Scene_Source();
 	bool Finish(const DX11PostEffect * effects, unsigned count);
+	bool Run_Dlss(ID3D11ShaderResourceView * source);
+	DX11DlssClass * TemporalDlss;
+	ZhrDlssFrame TemporalInputs;
+	bool DlssDrew;
 	ID3D11ShaderResourceView * Run_Bloom(ID3D11RenderTargetView * destination,
 		ID3D11ShaderResourceView * scene);
 	void Draw_Pass(const PassSetup & pass);
 	void Describe();
+	unsigned Destination_Width(ID3D11RenderTargetView * destination) const;
+	bool Sharpens_On_Screen() const;		// under a render scale, the chain's last sharpen runs after the upscale
+	bool Upscale_Target_Fits() const;
+	unsigned Destination_Height(ID3D11RenderTargetView * destination) const;
 
 	DX11DeviceClass * Device;
 	ID3D11VertexShader * VertexShader;
@@ -462,8 +516,10 @@ private:
 	ID3D11PixelShader * BloomCompositeShader;
 	ID3D11PixelShader * BloomCompositeWideShader;	// the composite under Internal HDR Tone Mapping
 	ID3D11PixelShader * WarpShader;
+	ID3D11PixelShader * EasuShader;	// the render scale's upscale; refused, the last pass stretches bilinear
 	ID3D11PixelShader * SceneOcclusionShader;
 	ID3D11PixelShader * HazeShader;
+	ID3D11PixelShader * DepthOfFieldShader;
 	ID3D11PixelShader * AtmosphereShaders[ATMOSPHERE_PROGRAMS];
 	// The sky's texture repeats, where every other read in the chain clamps.
 	ID3D11SamplerState * WrapSampler;
@@ -488,6 +544,8 @@ private:
 	// Half size, occlusion and distance: the two the blur goes between, made at that pass's first use.
 	Target WorldAoTargets[2];
 	Target ChainTargets[2];
+	// Under a render scale, the upscale's screen size output that the sharpen reads after it.
+	Target UpscaleTarget;
 	Target BloomTargets[2];
 
 	DX11PostEffect Chain[DX11_POST_CHAIN_LIMIT];
@@ -511,6 +569,7 @@ private:
 	float HazeWorldFromClip[16];
 	// The haze program, compiled on first use, failed to compile; not tried again.
 	bool HazeRefused;
+	bool DepthOfFieldRefused;
 	// The terrain's shroud texture under the haze, borrowed from its D3D9 texture each pass.
 	ID3D11ShaderResourceView * HazeShroudView;
 	// An Atmosphere program failed to compile: not tried again.

@@ -23,7 +23,6 @@
 #include "Common/Upgrade.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/DirectStrikeHud.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
@@ -435,7 +434,9 @@ Bool controlsLive( void )
 	// the Tab screen over the match takes every finger until its CLOSE
 	if (Diplomacy_isShown())
 		return FALSE;
-	return TheTacticalView != NULL && ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
+	if (TheTacticalView == NULL || TheTacticalView->isCameraInputLocked())
+		return FALSE;
+	return ThePlayerList != NULL && ThePlayerList->getLocalPlayer() != NULL;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -5880,6 +5881,32 @@ Bool TouchControls_enabled( void )
 	return TheGlobalData != NULL && TheGlobalData->m_touchControls;
 }
 
+/* The same guards pointerDown applies before it looks at a control, without its side effects.  A
+	finger the gesture layer is about to classify as a battlefield tap must not be one that lands on a
+	key: the key is drawn over the map, so it owns that press. */
+Bool TouchControls_takesPress( Int x, Int y )
+{
+	if (!controlsLive() || theGrabCount >= MAX_GRABS)
+		return FALSE;
+	if (IsInGameChatActive() && inside( chatBar(), x, y ))
+		return FALSE;
+	// an open fan takes the whole screen: an item, its own key, or anywhere that closes it
+	if (theFan.sticky)
+		return TRUE;
+	const Control control = controlAt( x, y );
+	if (control == CONTROL_NONE)
+		return FALSE;
+	const Bool footKey = control < ARC_KEYS || control == CONTROL_STICK || control == CONTROL_TEAM
+		|| control == CONTROL_ZOOM || control == CONTROL_TURN;
+	if (footKey && TheDeviceInsets().keyboardTop >= 0)
+		return FALSE;
+	if ((control == CONTROL_STICK && theStickHeld) || (control == CONTROL_SELECT && theSelectHeld))
+		return FALSE;
+	if ((control == CONTROL_ZOOM || control == CONTROL_TURN) && grabOn( control ) != NULL)
+		return FALSE;
+	return TRUE;
+}
+
 Bool TouchControls_pointerDown( Int64 id, Int x, Int y )
 {
 	if (!controlsLive() || grabOf( id ) != NULL || theGrabCount >= MAX_GRABS)
@@ -5889,13 +5916,11 @@ Bool TouchControls_pointerDown( Int64 id, Int x, Int y )
 		return FALSE;
 	if (theFan.sticky)
 	{
-		// a tap on a key the fan dims closes the fan and nothing more
-		const Bool dimmed = dimmedUnderFan( controlAt( x, y ) );
-		if (tapOpenFan( x, y ) || dimmed)
-		{
-			addGrab( id, CONTROL_PLATE, x, y );		// its lift is the fan's too, not the map's
-			return TRUE;
-		}
+		// an open fan is modal: an item picks, its own key closes it, anywhere else closes it, and the
+		// press is spent either way -- the map under it must not also take a click
+		tapOpenFan( x, y );
+		addGrab( id, CONTROL_PLATE, x, y );
+		return TRUE;
 	}
 	const Control control = controlAt( x, y );
 	if (dimmedUnderFan( control ))
@@ -6127,6 +6152,30 @@ void TouchControls_pointerUp( Int64 id, Int x, Int y )
 				else
 					closeFan();
 			}
+			break;
+	}
+	*grab = theGrabs[ --theGrabCount ];
+}
+
+/* The finger never lifted: the system took it.  The grab goes, and so does anything it was holding,
+	but nothing it would have done on a lift is done -- no order, no selection, no placement. */
+void TouchControls_pointerCancel( Int64 id )
+{
+	removeMapFinger( id );
+	Grab *grab = grabOf( id );
+	if (grab == NULL)
+		return;
+	switch (grab->control)
+	{
+		case CONTROL_STICK:
+			theStickHeld = FALSE;
+			break;
+		case CONTROL_SELECT:
+			theSelectHeld = FALSE;
+			break;
+		default:
+			if (grab->control == theFan.key && !theFan.sticky)
+				closeFan();
 			break;
 	}
 	*grab = theGrabs[ --theGrabCount ];

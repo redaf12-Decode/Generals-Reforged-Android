@@ -34,9 +34,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.AppStorage
+import com.ports.zerohourreforged.BuildConfig
+import com.ports.zerohourreforged.CameraLimits
 import com.ports.zerohourreforged.DisplayResolution
+import com.ports.zerohourreforged.GameOptionsFile
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
+import com.ports.zerohourreforged.LaunchOptions
 import com.ports.zerohourreforged.OnlineAccountFile
 import com.ports.zerohourreforged.OnlineSignInActivity
 import com.ports.zerohourreforged.R
@@ -51,6 +55,7 @@ import com.ports.zerohourreforged.ui.theme.AppearanceStore
 import com.ports.zerohourreforged.ui.theme.ThemeStyle
 import com.ports.zerohourreforged.ui.theme.ZeroHourTheme
 import com.ports.zerohourreforged.ui.theme.enableEdgeToEdgeWindow
+import com.ports.zerohourreforged.update.UpdateController
 
 /**
  * The bridge between the Java [android.app.Activity] that owns the launcher's logic and the
@@ -138,7 +143,15 @@ class LauncherHost(
 
     /** The saved render size: [DisplayResolution.AUTO] or a mode's key. */
     private var graphicsResolution by mutableStateOf(GraphicsSettings.resolution(activity))
+
+    /** The camera's zoom caps, as percentages of the game's own range ([CameraLimits]). */
+    private var graphicsCameraZoomOut by mutableStateOf(GraphicsSettings.cameraZoomOut(activity))
+    private var graphicsCameraZoomIn by mutableStateOf(GraphicsSettings.cameraZoomIn(activity))
     private var graphicsResults by mutableStateOf(readGraphicsResults(activity))
+
+    /** The Home page's launch switches, read from the store the game reads when it builds its argv. */
+    private var quickStart by mutableStateOf(LaunchOptions.quickStart(activity))
+    private var skipIntro by mutableStateOf(LaunchOptions.skipIntro(activity))
 
     /** The backend whose test is in flight, or null.  Set here so the row says "testing" at once. */
     private var graphicsTesting by mutableStateOf<String?>(null)
@@ -153,6 +166,14 @@ class LauncherHost(
      * another screen.
      */
     private val online = OnlineController(activity.applicationContext)
+
+    /**
+     * The update check, owned here for the same reason as the Online controller: it outlives one
+     * composition, and the release it finds is drawn by whichever page is on screen.  It reads the
+     * published release file once per [UpdateController] start and keeps the answer, so the Home
+     * page shows an update without waiting for a request.
+     */
+    private val updates = UpdateController(activity.applicationContext)
 
     /**
      * The server whose start waits for the in-app site sign-in.
@@ -243,9 +264,19 @@ class LauncherHost(
                 }
             },
         )
+        // Nothing is drawn by this: the release it finds reaches the screen through [updates]' own
+        // state, and a failure is silent.  Started before the first frame so the check and the
+        // composition overlap.
+        if (!BuildConfig.DEBUG) {
+            // A debug APK is a build somebody is working on, not a release to install over it - and
+            // it is what the launcher's UI tests run, where a dialog over the screen under test
+            // would be an answer to a question nobody asked.
+            updates.start()
+        }
         Log.i(TAG, "LauncherHost.install: setContent")
         activity.setContent {
             val onlineState by online.state.collectAsState()
+            val updateState by updates.state.collectAsState()
             ZeroHourTheme(
                 appearance = appearance,
                 dynamicColor = dynamicColor,
@@ -278,6 +309,8 @@ class LauncherHost(
                     onTouchDebugChange = callbacks::onTouchDebugChange,
                     graphicsBackend = graphicsBackend,
                     graphicsResolution = graphicsResolution,
+                    graphicsCameraZoomOut = graphicsCameraZoomOut,
+                    graphicsCameraZoomIn = graphicsCameraZoomIn,
                     graphicsResults = graphicsResults,
                     graphicsTesting = graphicsTesting,
                     online = onlineState,
@@ -289,9 +322,18 @@ class LauncherHost(
                     onOnlineSignInAndStart = ::signInAndStartOnline,
                     onOnlineShown = online::start,
                     onOnlineHidden = online::stop,
+                    update = updateState,
+                    onUpdateDownload = { url -> openSitePage(url) },
+                    onUpdateDismiss = updates::dismiss,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
                     onGraphicsResolutionChange = ::onGraphicsResolutionChange,
+                    onCameraZoomOutChange = ::onCameraZoomOutChange,
+                    onCameraZoomInChange = ::onCameraZoomInChange,
                     onTestGraphics = ::onTestGraphics,
+                    quickStart = quickStart,
+                    skipIntro = skipIntro,
+                    onQuickStartChange = ::onQuickStartChange,
+                    onSkipIntroChange = ::onSkipIntroChange,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
                     rationale = rationaleMessage,
@@ -404,9 +446,10 @@ class LauncherHost(
         }
     }
 
-    /** The Activity is going away: stop the controller's scope and its network callback. */
+    /** The Activity is going away: stop the controllers' scopes and the network callback. */
     fun close() {
         online.close()
+        updates.close()
     }
 
     private fun onGraphicsBackendChange(value: String) {
@@ -428,11 +471,45 @@ class LauncherHost(
 
     private fun onGraphicsResolutionChange(value: String) {
         val resolution = DisplayResolution.normalise(value)
+        // The engine's own settings file is the record a later start reads.  Write it even when
+        // the stored value is unchanged: an installation upgraded from a build that only kept the
+        // preference still has Resolution = 800 600 in Options.ini.
+        GraphicsSettings.setResolution(activity, resolution)
+        GameOptionsFile.writeResolution(activity, resolution)
         if (graphicsResolution == resolution) {
             return
         }
         graphicsResolution = resolution
-        GraphicsSettings.setResolution(activity, resolution)
+    }
+
+    /**
+     * The camera rows: stored for the next start, like the render size, because the engine reads both
+     * before it creates its view.  No Activity callback and no restart are needed for the same reason.
+     */
+    private fun onCameraZoomOutChange(value: Int) {
+        val percent = CameraLimits.normaliseZoomOut(value)
+        GraphicsSettings.setCameraZoomOut(activity, percent)
+        graphicsCameraZoomOut = percent
+    }
+
+    private fun onCameraZoomInChange(value: Int) {
+        val percent = CameraLimits.normaliseZoomIn(value)
+        GraphicsSettings.setCameraZoomIn(activity, percent)
+        graphicsCameraZoomIn = percent
+    }
+
+    /**
+     * The Home page's switches: stored for the next start, like the camera rows, because the engine
+     * reads both while it parses its command line. No Activity callback and no restart are needed.
+     */
+    private fun onQuickStartChange(value: Boolean) {
+        LaunchOptions.setQuickStart(activity, value)
+        quickStart = value
+    }
+
+    private fun onSkipIntroChange(value: Boolean) {
+        LaunchOptions.setSkipIntro(activity, value)
+        skipIntro = value
     }
 
     private fun onTestGraphics(value: String) {
@@ -461,6 +538,8 @@ class LauncherHost(
     fun refreshGraphics() {
         graphicsBackend = GraphicsSettings.backend(activity)
         graphicsResolution = GraphicsSettings.resolution(activity)
+        graphicsCameraZoomOut = GraphicsSettings.cameraZoomOut(activity)
+        graphicsCameraZoomIn = GraphicsSettings.cameraZoomIn(activity)
         graphicsResults = readGraphicsResults(activity)
     }
 

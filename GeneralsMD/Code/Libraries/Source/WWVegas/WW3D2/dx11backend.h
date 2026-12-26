@@ -54,6 +54,9 @@
 #include "dx11raygrid.h"
 #include "dx11rayao.h"
 #include "dx11raylights.h"
+#include "dx11raybounce.h"
+#include "dx11motion.h"
+#include "Platform/RenderParticles.h"
 
 #include <d3d11_1.h>
 #include <d3d9.h>
@@ -140,6 +143,16 @@ public:
 	// And the cliffs' ledges beside it at t11, four 32 bit words a height sample (TerrainLedges in
 	// TerrainRelief.h), read with Load.  Made again whole each time.
 	bool Set_Terrain_Ledges_Map(const unsigned int * texels, unsigned width, unsigned height);
+	// The Snow Cover option (TERRAIN_SNOW_FUNCTIONS): the draws between an on and an off that add the sun
+	// also lie under the map's snow.  The drifts are an RGBA8 image made once a map, the tracks a byte a
+	// texel (TerrainSnow.h), rewritten a rectangle at a time as things drive and snow falls.  A road's
+	// draw takes the tracks alone.
+	void Set_Terrain_Snow(bool on, bool road);
+	bool Set_Terrain_Snow_Maps(const unsigned char * drifts, unsigned drifts_width, unsigned drifts_height,
+		const unsigned char * tracks, unsigned tracks_width, unsigned tracks_height);
+	void Update_Terrain_Tracks(const unsigned char * texels, unsigned pitch, unsigned x, unsigned y,
+		unsigned width, unsigned height);
+	bool Holds_Terrain_Snow() const { return TerrainTracksView != NULL; }
 	// The heights for a post pass that wants the ground (the sun shafts tell casters from terrain by it),
 	// and how a world point finds its texel: cells a world unit, the border in cells, world units a byte.
 	ID3D11ShaderResourceView * Terrain_Heights_View() const { return TerrainHeightsView; }
@@ -329,8 +342,10 @@ public:
 		float Position[3];		///< the bind pose, in its bone's space
 		unsigned Bone;
 	};
+	/// Splits work(0..count-1, context) over the game's threads and returns once all of it is done.
+	typedef void (*ParallelForFunc)(int count, int granularity, void (*work)(int index, void * context), void * context);
 	bool Upload_Shadow_Casters(const float * const * worlds, const unsigned * first_bones,
-		unsigned instance_count, const float * const * bones, unsigned bone_count);
+		unsigned instance_count, const float * const * bones, unsigned bone_count, ParallelForFunc parallel_for);
 	bool Draw_Shadow_Casters(const ShadowCasterRun * runs, unsigned run_count);
 
 	// The bind poses of the skins the depth pass skins on the GPU, appended a model at a time and
@@ -353,9 +368,26 @@ public:
 	void Set_Smoke_Glow(bool glow);
 
 	// The draws that follow are billboards of a fire or explosion system, carrying each particle's
-	// age and seed in the second coordinate set (ffshader.h, FIRE_LOOK_SAMPLING).  Only the sorting
-	// pool sets it, around those systems' runs.  A draw it does not suit takes none (Fire_Look).
-	void Set_Fire_Look(bool fire);
+	// age and seed in the second coordinate set (ffshader.h, FIRE_LOOK_SAMPLING), or of a flipbook,
+	// carrying the frame it turns into (FIRE_LOOK_FLIPBOOK).  Only the sorting pool sets it, around
+	// those systems' runs.  A draw it does not suit takes none (Fire_Look).
+	void Set_Card_Look(RenderParticles::CardLook look);
+
+	// The indexed draws that follow are drawn once for each world (the three rows of a Matrix3D, NULL
+	// for an identity world), until Set_Instances with a count of nought.  Each instance's three
+	// matrices are made here by Upload_Vertex_Constants' products in its order, so an instance lands
+	// where the same mesh drawn alone would, to the bit, and a later pass testing depth for equality
+	// still meets it.  False, with nothing set, when the frame cannot take it (Instancing_Ready) or the
+	// device refused the buffer.  Instanced_Draw_Made says whether the last indexed draw was made: a
+	// pipeline still compiling refuses it, and the caller draws the instances one at a time instead.
+	bool Instancing_Ready() const;
+	bool Set_Instances(const float * const * worlds, unsigned count);
+	bool Instanced_Draw_Made() const { return LastIndexedDrawMade; }
+	void Instancing_Statistics(unsigned long long & draws, unsigned long long & instances) const
+	{
+		draws = InstancedDraws;
+		instances = InstancesDrawn;
+	}
 
 	// The draws that follow are an Emissive particle system's billboards, a fireball's alpha blended
 	// body: they give light, so they take neither the sun's shadow nor the smoke's shade.  Only the
@@ -419,7 +451,38 @@ public:
 	// How that projection scales x and y: a world unit at eye distance d is x / d and y / d of half the frame.
 	void Scene_Projection_Scale(float & x, float & y) const { x = SceneProjection[0]; y = SceneProjection[5]; }
 	// The top of a frame, before any scene of it: Scene_World_From_Clip waits for this frame's view.
+	// It also keeps the last frame's camera for Scene_Motion and moves the jitter on a step.
 	void Open_Frame();
+
+	// The scene's motion vectors this frame (dx11motion.h), made the first time a frame asks; NULL
+	// before Set_Scene_View, under an orthographic camera or when the device refused the pass.  A
+	// frame after one without a scene camera reads nought everywhere.
+	ID3D11ShaderResourceView * Scene_Motion();
+	// The scene camera for the motion vectors alone, every frame with the projection held being the
+	// camera's: Set_Scene_View does it too, but runs only when the sun's map begins, and making it
+	// run always would switch the haze and the occlusion on for frames without one.
+	void Set_Motion_View(const float view[16]);
+	// The frame's jitter put on a perspective projection read back from the device (the programs
+	// that build their matrix on the CPU), the same step Set_Transform puts on the scene's.
+	void Apply_Camera_Jitter(float projection[16]) const;
+	// The camera jitter for a temporal reader: every perspective projection set here while it is on
+	// is moved by Direct3D11_Jitter_Offset's sub-pixel step of the frame, the scene's depth included.
+	// The programs that build their matrix on the CPU (the batched trees, the grass, the classic
+	// water's waves) take it through DX8Wrapper::_Get_DX8_Transform.  Off by default, and nothing
+	// may turn it on that does not resolve the jitter out again, or the picture shakes by up to half
+	// a pixel.
+	void Set_Camera_Jitter(bool on);
+	// This frame's jitter in pixels of the scene target; false and nought while it is off.
+	bool Camera_Jitter(float pixels[2]) const;
+	// The last frame's camera is known, so this frame's vectors say where its pixels were; false on
+	// the first frame and after one with no camera, when a temporal reader has no history to take.
+	bool Motion_Has_History() const { return PreviousSceneKnown; }
+	// The camera's eye moved further than a scroll takes it in one frame: a jump on the minimap or to an
+	// event, which a temporal reader takes as a cut and starts its history again.
+	bool Motion_Is_Cut() const;
+	// The last vectors made, read back (a stall): their mean, mean length and longest in pixels and
+	// this frame's jitter, for the probe that ZHR_MOTION_PROBE adds to the DX11 GPU line.
+	std::string Motion_Report();
 
 	// What an additive draw (ONE, ONE) into the scene is worth, for the Glow option: the blend
 	// takes the draw's colour times this through the blend factor, so fire, muzzle flashes and
@@ -472,6 +535,12 @@ public:
 	bool Trace_Ray_Lights();
 	std::string Ray_Light_Probe_Report() { return (Device != NULL) ? RayLights.Probe_Report(Device->Get_Context()) : std::string(); }
 	bool Ray_Lights_Probing() const { return RayShadowsWanted && RayLights.Probing(); }
+	// The Light Bounces option at the Ray Traced level (dx11raybounce.cpp): after Trace_Ray_Shadows and
+	// before the batched trees, the opaque scene takes the light its surfaces throw on each other.  True
+	// when it bound targets of its own.
+	void Set_Light_Bounces(unsigned bounces) { RayBounces.Set_Bounces(bounces); }
+	void Set_Ray_Denoiser(bool on) { RayBounces.Set_Denoise(on); }
+	bool Trace_Ray_Bounces();
 
 	// The two draws.  Both resolve the shadow state into a pipeline first, and both return false
 	// when some part of that state has no D3D11 answer, which leaves the draw undone rather than
@@ -663,6 +732,8 @@ private:
 	bool Shadow_Receiving() const;
 
 	bool Resolve(Pipeline & pipeline);
+	// The same draw without its look, while the look's program is still compiling off the frame.
+	bool Resolve_Without_Effect(Pipeline & pipeline);
 	bool Build_Vertex_Description(VertexPipelineDescription & description) const;
 	bool Build_Combiner_Description(CombinerDescription & description) const;
 	void Upload_Constants();
@@ -700,7 +771,7 @@ private:
 	void Bind_State_Objects();
 	void Release_Cached();
 
-	ID3D11BlendState * Blend_State(bool glow, bool coverage);
+	ID3D11BlendState * Blend_State(bool glow, bool coverage, bool fire_covers);
 	ID3D11DepthStencilState * Depth_Stencil_State();
 	ID3D11RasterizerState * Rasterizer_State();
 	ID3D11SamplerState * Sampler_State(unsigned sampler);
@@ -902,11 +973,32 @@ private:
 	DX11RayGridClass RayGrid;
 	DX11RayOcclusionClass RayOcclusion;	///< Trace_Ray_Occlusion's programs and textures
 	DX11RayLightClass RayLights;		///< Trace_Ray_Lights' programs and textures
+	DX11RayBounceClass RayBounces;		///< Trace_Ray_Bounces' programs and textures
 
 	// Set_Scene_View's matrix, and whether it has been set; and the projection held when it was,
-	// which is the scene camera's own (Set_Scene_View follows the camera's Apply).
+	// which is the scene camera's own (Set_Scene_View follows the camera's Apply), jittered as the
+	// depth was drawn, with the jitter it carried in clip units.
 	float SceneView[16];
 	float SceneProjection[16];
+	// The camera the motion vectors take, from Set_Scene_View or Set_Motion_View: its view, its
+	// projection as drawn and the jitter that carried in clip units.
+	float MotionView[16];
+	float PreviousMotionView[16];		// the motion camera of the frame PreviousSceneClip came from
+	float MotionProjection[16];
+	float MotionJitter[2];
+	bool MotionViewThisFrame;
+	// The jitter: wanted, the frame of its cycle, and this frame's step in clip units and pixels.
+	bool JitterWanted;
+	unsigned JitterFrame;
+	float JitterClip[2];
+	float JitterPixels[2];
+	// The last frame's scene camera without its jitter, for the motion vectors, and this frame's
+	// vectors once made.
+	float PreviousSceneClip[16];
+	bool PreviousSceneKnown;
+	DX11MotionClass Motion;
+	ID3D11ShaderResourceView * MotionThisFrame;
+	bool Scene_Clip_Unjittered(float clip_from_world[16]) const;
 	bool SceneViewKnown;
 	// Set_Scene_View ran since the last Open_Frame: the haze reprojects with this frame's camera or
 	// not at all (the shadow pass returns before handing the view over on a frame it skips).
@@ -914,19 +1006,21 @@ private:
 	bool Camera_Space_Draw() const;
 	bool SmokeGlow;
 	bool Smoke_Glow() const;
-	// Set_Fire_Look, and which way the current draw wears it (a FIRE_LOOK_* value).
-	bool FireLook;
+	// Set_Card_Look, and which way the current draw wears it (a FIRE_LOOK_* value).
+	RenderParticles::CardLook CardLook;
 	unsigned Fire_Look() const;
 	// Set_Emissive: the current draws take no shadow and no smoke shade (Shadow_Receiving).
 	bool Emissive;
 	// Set_Team_Glow, and whether the current draw takes it.
 	bool TeamGlow;
 	bool Team_Glow() const;
+	bool Unit_Contrast() const;
 	// Set_Hemi_Ambient.
 	bool HemiAmbient;
 	// Set_Draw_Effect's look and numbers, and the look the current draw takes after the checks.
 	unsigned DrawEffect;
 	float DrawEffectNumbers[4];
+	bool DrawEffectHeldBack;	// only inside Resolve_Without_Effect
 	unsigned Draw_Effect() const;
 	// The scene as it stood when the first cloaked draw of the frame needed it, at t8: one copy a
 	// frame, taken at Set_Draw_Effect.  The scene asks for the cloak only in its translucent pass,
@@ -973,6 +1067,24 @@ private:
 	// pass, and the skin source.  Made on the first pass.
 	bool Make_Shadow_Caster_Program();
 	void Release_Shadow_Casters();
+	// Set_Instances: how many the next indexed draws take (nought for one), their rows in a ring of
+	// INSTANCE_ROWS float4 an instance written without overwriting until it wraps, and where this
+	// draw's start.
+	unsigned InstanceCount;
+	ID3D11Buffer * InstanceRing;
+	unsigned InstanceRingCapacity;
+	unsigned InstanceRingUsed;
+	UINT InstanceRingOffset;
+	bool LastIndexedDrawMade;
+	unsigned long long InstancedDraws;
+	unsigned long long InstancesDrawn;
+	void Release_Instances();
+	// Instances are set and this draw can take them: the vertex description's Instanced.
+	bool Draws_Instanced() const;
+	bool Tree_Draw() const;
+	bool Tree_Leaves() const;
+	bool Draw_Indexed_Once(unsigned index_count, unsigned start_index, unsigned base_vertex,
+		D3D11_PRIMITIVE_TOPOLOGY topology);
 	ID3D11VertexShader * ShadowCasterVertexShaders[3];
 	ID3D11InputLayout * ShadowCasterLayouts[3];
 	ID3D11PixelShader * ShadowCasterAlphaTest;
@@ -1015,6 +1127,15 @@ private:
 	bool Terrain_Relief() const;
 	void Release_Terrain_Relief();
 	void Release_Terrain_Ledges();
+	// Set_Terrain_Snow and Set_Terrain_Snow_Maps' two textures, taken as the relief is.
+	bool TerrainSnowOn;
+	bool TerrainSnowRoad;
+	ID3D11Texture2D * TerrainDriftsTexture;
+	ID3D11ShaderResourceView * TerrainDriftsView;
+	ID3D11Texture2D * TerrainTracksTexture;
+	ID3D11ShaderResourceView * TerrainTracksView;
+	bool Terrain_Snow() const;
+	void Release_Terrain_Snow();
 	// Set_Soft_Particles, and which fade the current draw takes (a SOFT_PARTICLE_* value).
 	bool SoftParticles;
 	bool SoftParticlesAllowed;
@@ -1317,6 +1438,7 @@ private:
 	ID3D11BlendState * LastBlendState;
 	bool LastBlendGlow;
 	bool LastBlendCoverage;
+	bool LastBlendFireCovers;
 	D3D11_DEPTH_STENCIL_DESC LastDepthStencilDescription;
 	ID3D11DepthStencilState * LastDepthStencilState;
 	D3D11_RASTERIZER_DESC LastRasterizerDescription;
@@ -1352,6 +1474,9 @@ private:
 		// The atlas's relief at t10 and the cliffs' ledges at t11, for the Ground Relief option.
 		ID3D11ShaderResourceView * TerrainRelief;
 		ID3D11ShaderResourceView * TerrainLedges;
+		// The lying snow at t12 and the tracks through it at t13, for the Snow Cover option.
+		ID3D11ShaderResourceView * TerrainDrifts;
+		ID3D11ShaderResourceView * TerrainTracks;
 		ID3D11InputLayout * Layout;
 		ID3D11Buffer * VertexBuffer;
 		UINT VertexStride;
@@ -1442,5 +1567,11 @@ private:
 	std::map<std::string, unsigned long long> ForeignRefusals;
 	void Note_Foreign_Refusal();
 };
+
+// Traced Light Resolution as the two passes take it (Direct3D11_Set_Traced_Light_Resolution): the side
+// of the pixel block one light ray stands for, 2 to 8, and the side of the half size block whose
+// pixels take turns at the occlusion's rays, 1 to 4.
+unsigned Direct3D11_Ray_Light_Cell();
+unsigned Direct3D11_Ray_Occlusion_Cell();
 
 #endif // DX11BACKEND_H

@@ -38,6 +38,8 @@
 #ifndef __W3DDISPLAY_H_
 #define __W3DDISPLAY_H_
 
+#include <functional>
+
 #include "GameClient/Display.h"
 #include "WW3D2/lightenvironment.h"
 
@@ -47,6 +49,7 @@ class DisplayString;
 class W3DAssetManager;
 class LightClass;
 class Render2DClass;
+class TextureClass;
 class RTS3DScene;
 class RTS2DScene;
 class RTS3DInterfaceScene;
@@ -123,6 +126,13 @@ public:
 	virtual void drawImageWedge( const Image *image, Int startX, Int startY, Int endX, Int endY,
 															 Real fromDegrees, Real sweepDegrees, Color color = 0xFFFFFFFF );
 
+	/// the part of an image inside a ring's piece round any centre, as a strip of quads with matching UVs
+	virtual void drawImageSector( const Image *image, Int startX, Int startY, Int endX, Int endY, Int apexX, Int apexY,
+																Real innerRadius, Real outerRadius, Real fromRadians, Real sweepRadians, Color color = 0xFFFFFFFF );
+
+	virtual void drawImageRibbon( const Image *image, const std::vector< RibbonRung > &rungs, Real halfWidth, Bool mirrored,
+																Color color = 0xFFFFFFFF, DrawImageMode mode = DRAW_IMAGE_ALPHA );
+
 	virtual Bool drawBackdropBlur( Int startX, Int startY, Int endX, Int endY );
 	virtual void staleBackdrop( void );
 
@@ -140,13 +150,17 @@ public:
 
 	virtual void takeScreenShot(void);						//save screenshot to file
 	virtual void toggleMovieCapture(void);			//enable AVI or frame capture mode.
-	virtual const WideChar *getRendererName(void) const;
 
 	virtual Bool supportsPerPixelLighting(void) const;
 	virtual Bool supportsHemisphericAmbient(void) const;
 
 	virtual void drawModelPreview( const AsciiString &templateName, Int skin, Color house, Int x, Int y, Int w, Int h, Real turns, Bool dim, Bool still = FALSE, const char *state = NULL );	///< W3DModelPreview.cpp
 	virtual void freeModelPreviews( void );
+	virtual Bool openShowcase( void );	///< W3DModelPreview.cpp
+	virtual Bool drawShowcase( Int stage, std::vector< ShowcaseUnit > &units, const IRegion2D &board, Real seconds, Real up );
+	virtual void closeShowcase( void );
+	virtual Bool openUnitStage( const AsciiString &templateName, Int skin = 0 );	///< W3DModelPreview.cpp
+	virtual void closeUnitStage( void );
 
 	virtual void toggleLetterBox(void);	///<enabled letter-boxed display
 	virtual void enableLetterBox(Bool enable);	///<forces letter-boxed display on/off
@@ -183,6 +197,9 @@ protected:
 	void drawDebugStats( void );							///< display debug stats
 	void drawCurrentDebugDisplay( void );			///< draws current debug display
 	void calculateTerrainLOD(void);						///< Calculate terrain LOD.
+	Bool isUnitStageOpen( void ) const;				///< W3DModelPreview.cpp: the stage is drawn in the views' place
+	void drawUnitStage( void );
+	void paintQuads( TextureClass *sheet, Bool additive, const std::function< void( Render2DClass & ) > &quads );	///< W3DModelPreview.cpp: what quads adds, with that sheet or in plain colour under NULL
 	void renderLetterBox(UnsignedInt time);							///< draw letter box border
 	void updateAverageFPS(void);	///< figure out the average fps over the last 30 frames.
 
@@ -240,5 +257,8 @@ protected:
 	W3DDebugDisplay *m_nativeDebugDisplay;		///< W3D specific debug display interface
 
 };  // end W3DDisplay
+
+/// F12 was pressed and the frame being drawn is the one saved: what should not be on it stays off
+Bool W3DDisplay_isScreenShotPending( void );
 
 #endif  // end __W3DDISPLAY_H_

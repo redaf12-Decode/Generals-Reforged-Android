@@ -66,12 +66,15 @@
 #include "Common/GameEngine.h"
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
+#include "Common/LatchRestore.h"
 #include "Common/MultiplayerSettings.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/PlayerTemplate.h"
 #include "Common/RandomMapGenerator.h"
 #include "Common/SkirmishPreferences.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
 #include "GameClient/CampaignManager.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayStringManager.h"
@@ -93,8 +96,7 @@
 #include "GameClient/WindowVideoManager.h"
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/ScoreScreenLayout.h"
-#include "GameClient/EndScreenLayout.h"
-#include "GameClient/TouchUI.h"
+#include "GameClient/TankSkin.h"
 #include "GameClient/UIStyle.h"
 #include "GameLogic/AI.h"	// aiPersonalityName, for a computer seat's card
 #include "GameLogic/ApocalypseDirector.h"	// the nights' phases, for its board
@@ -105,7 +107,19 @@
 #include "GameNetwork/GameSpy/PeerDefs.h"
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 #include "GameNetwork/NetworkInterface.h"
+#include "GameNetwork/Online/OnlineQueues.h"
+#include "GameNetwork/Online/OnlineUnits.h"
 #include "GameNetwork/RankPointValue.h"
+
+#if defined(ZH_PLATFORM_ANDROID)
+// AndroidMain.cpp's run-stage hook.  The launcher covers the engine's black start-up screen with a
+// skeleton and takes it down when the load screen's first picture is on the display: that picture
+// is the load bar the skeleton stood in for.  No-op off Android, where the call stays unguarded.
+extern "C" void AndroidRunStage(const char *state, const char *detail);
+#define ZH_LOADSCREEN_RUN_STAGE(state, detail) AndroidRunStage(state, detail)
+#else
+#define ZH_LOADSCREEN_RUN_STAGE(state, detail) ((void)(state), (void)(detail))
+#endif
 
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
@@ -164,13 +178,64 @@ static const Int TELETYPE_UPDATE_FREQ = 2; // how many frames between teletype u
 // LoadScreen Class 
 //-----------------------------------------------------------------------------
 
+/// a picture a frame of the wall clock at 60 a second: the pump draws no more often than this (at 30 the
+/// showcase's drift read as stepping, the owner, 2026-12-14; a picture costs the load about 2 ms)
+static const UnsignedInt LOAD_PUMP_MS = 16;
+
+// the load screen being shown, the last percent it was given and when it last drew, for pump()
+static LoadScreen *s_loadShown = NULL;
+static Int s_loadPercent = 0;
+static UnsignedInt s_loadLastDraw = 0;
+// set while update() draws: a model the picture itself builds (the showcase's units) passes the pumps
+// in the model code, which must not draw it again from inside
+static Bool s_loadDrawing = FALSE;
+// set once the load screen's first picture is on the display, so the launcher's skeleton is told to
+// hand off exactly once per process rather than on every load (each draw calls update())
+static Bool s_loadHandoffReported = FALSE;
+// the long step stepShare() reports into, its first and last percent
+static Int s_stepFrom = 0;
+static Int s_stepTo = 0;
+
 LoadScreen::LoadScreen( void )
 {
-	m_loadScreen = NULL;		
+	m_loadScreen = NULL;
+	s_loadShown = this;
+	s_loadPercent = 0;
+	s_loadLastDraw = 0;
+}
+
+void LoadScreen::pump( void )
+{
+	// before the first step drew there is no screen to draw yet. Only while a map or a save loads: a
+	// rejoining seat keeps its screen through the catch-up ticks, and the pathfinder's pumps run in those
+	if( s_loadDrawing || s_loadShown == NULL || s_loadLastDraw == 0 || Clock_Milliseconds() - s_loadLastDraw < LOAD_PUMP_MS )
+		return;
+	if( TheGameLogic == NULL || !( TheGameLogic->isLoadingMap() || TheGameLogic->isLoadingSave() ) )
+		return;
+	s_loadShown->LoadScreen::update( s_loadPercent );
+}
+
+void LoadScreen::setStepRange( Int from, Int to )
+{
+	s_stepFrom = from;
+	s_stepTo = to;
+}
+
+void LoadScreen::stepShare( Real share )
+{
+	if( s_loadShown == NULL || s_loadLastDraw == 0 )
+		return;
+	const Int percent = s_stepFrom + REAL_TO_INT_FLOOR( (Real)( s_stepTo - s_stepFrom ) * min( max( share, 0.0f ), 1.0f ) );
+	if( percent > s_loadPercent )
+		s_loadShown->update( percent );
+	else
+		pump();
 }
 
 LoadScreen::~LoadScreen( void )
 {
+	if( s_loadShown == this )
+		s_loadShown = NULL;
 	//if(m_loadScreen)
 	//	delete (m_loadScreen);
 	if(m_loadScreen)
@@ -188,10 +253,23 @@ void LoadScreen::update( Int percent )
 
 	if( TheGameConsole )
 		TheGameConsole->readLoadScreenKeys();
+	LatchRestore<Bool> drawing( s_loadDrawing, TRUE );
 	TheWindowManager->update();
 	TheDisplay->update();
 	// redraw all views, update the GUI
 	TheDisplay->draw();
+
+	// After the draw, not before: the load bar is on the display by now, so the launcher can
+	// crossfade the skeleton away onto a picture rather than onto the black surface.
+	if( !s_loadHandoffReported )
+	{
+		s_loadHandoffReported = TRUE;
+		ZH_LOADSCREEN_RUN_STAGE( "LOADING_SCREEN",
+				"the load screen's first picture is on the display" );
+	}
+
+	s_loadLastDraw = Clock_Milliseconds();
+	s_loadPercent = percent;
 
 	setFPMode();
 }
@@ -329,6 +407,32 @@ struct BoardCard
 	IRegion2D box;						///< on the 1080 board
 	LoadRowKind kind;
 	Bool zebra;
+	AsciiString vehicle;			///< his general's signature vehicle, for a player without a unit of his own
+	AsciiString unit;					///< his own unit on the showcase, empty without one
+	UnsignedInt64 skins;			///< the SkinLoadout it wears there
+};
+
+/// a name plate under a unit's feet on the showcase, on the 1080 board from its feet
+struct BoardPlate
+{
+	Int card;
+	Int unit;									///< its index in the stage's units
+	DisplayString *name;
+	UnicodeString generalWords;	///< empty when the row is too crowded for the general's line
+	Real left, top, width, height;
+	Int size;									///< the name's type
+};
+
+/// a team on the showcase's hill, or everyone in a free-for-all
+struct BoardStage
+{
+	UnicodeString words;			///< TEAM n
+	Color color;
+	std::vector< Int > cards;
+	std::vector< Display::ShowcaseUnit > units;
+	std::vector< BoardPlate > plates;
+	Bool groundPlatesMade, airPlatesMade;
+	UnsignedInt litMs;					///< how long it has stood in the light, on the showcase's clock
 };
 
 /// a team's head over its rows in a wing
@@ -389,9 +493,13 @@ public:
 	void setRejoinProgress( Int percent, Bool waitingForLog );
 	void setTransfer( Int slot, Int percent, const UnicodeString &state );
 	void setTransferFoot( const UnicodeString *file, const UnicodeString *timeout );
+	/// the bar caught up with the last percent reported, and every team on the showcase lit its least time
+	Bool settled( void ) const;
 
 private:
 	enum Kind { BOARD_MATCH, BOARD_MISSION, BOARD_TRANSFER };
+
+	void fillBar( void );
 
 	static void drawWindow( GameWindow *window, WinInstanceData *instData );
 	void prepare( const UnicodeString &titleInCapitals, const UnicodeString &subtitle, Bool titleIsName, const char *tipKey );
@@ -421,29 +529,20 @@ private:
 	Int Y( Real at1080 ) const { return m_fit.y + scaled( at1080 ); }
 	IRegion2D onScreen( const IRegion2D &at1080 ) const;
 	IRegion2D onScreen( Int left, Int top, Int right, Int bottom ) const;
-	/// a 1080 type size: the menu's, or on a phone that size in touch units (EndScreenLayout.h's board)
+	/// a 1080 type size in the menu's face
 	GameFont *font( Int px1080, Bool bold = FALSE ) const
 	{
-		return m_touch ? TouchUI_font( (Real)px1080 * EndScreen::TOUCH_UNIT_DP, bold ) : UIStyle::menuFont( px1080, bold );
+		return UIStyle::menuFont( px1080, bold );
 	}
-	Int titleSize( void ) const { return m_touch ? EndScreen::TOUCH_TEXT_TITLE : BOARD_TITLE; }
-	// the phone's form: the board in touch units, a row of lines where the desktop has cards
-	Int U( Real units ) const { return REAL_TO_INT( units * m_board.unit + 0.5f ); }
-	IRegion2D onTouch( Real left, Real top, Real right, Real bottom ) const;
-	void touchLines( Int &left, Int &right, Int &top, Int &bottom, Int &lineHeight ) const;
-	void touchMap( IRegion2D &map ) const;
-	void drawTouchHeader( void );
-	void drawTouchFoot( void );
-	void drawTouchMatch( void );
-	void drawTouchMission( void );
-	void drawTouchTransfer( void );
+	// the versus showcase: the teams in turn on the 3D hill
+	void drawShowcase( void );
+	void drawShowcaseHeader( const BoardStage &stage );
+	void makePlates( BoardStage &stage );
 	DisplayString *text( const UnicodeString &words, GameFont *font );
 	BoardCard *cardFor( Int slot );
 	UnicodeString tipText( Int number, Bool *exists = NULL ) const;
 
 	Kind m_kind;
-	Bool m_touch;							///< TouchUI's flag: the phone's form on m_board
-	EndScreen::TouchBoard m_board;
 	UIStyle::BoardFit m_fit;
 	Int m_width;							///< the screen
 	Int m_height;
@@ -504,16 +603,30 @@ private:
 	Int m_rejoinShown;						///< the rejoin bar's last value, -1 for the log wait, -2 before the first
 	Bool m_network;
 	Bool m_rejoining;
+	// the showcase's
+	Bool m_showcase;							///< the scene loaded: the hill instead of the wings and the middle
+	std::vector< BoardStage > m_stages;
+	std::vector< LoadShowcaseHalves > m_stageHalves;	///< each stage's
+	UnsignedInt m_showClock;			///< the showcase's own clock: the wall's, held back over a long picture
+	UnsignedInt m_showWall;				///< the wall clock at the last picture, 0 before the first
+	// the bar's
+	Real m_barShown;							///< the percent the bar shows, filling toward m_localPercent
+	UnsignedInt m_barWall;				///< the wall clock at the bar's last fill, 0 before the first
+	DisplayString *m_showSubtitle;	///< the map and the format
+	DisplayString *m_measure;			///< a plate's name tried at each size
 };
 
 LoadScreenBoard::LoadScreenBoard( void )
 {
+	m_showcase = FALSE;
+	m_showClock = m_showWall = 0;
+	m_barShown = 0.0f;
+	m_barWall = 0;
+	m_showSubtitle = m_measure = NULL;
 	m_kind = BOARD_MATCH;
 	m_width = TheDisplay->getWidth();
 	m_height = TheDisplay->getHeight();
 	m_fit = UIStyle::boardFit( m_width, m_height );
-	m_touch = TouchUI_enabled();
-	m_board = EndScreen::touchBoard( m_width, m_height, TouchUI_insetLeft(), TouchUI_insetRight(), TouchUI_insetTop(), TouchUI_insetBottom() );
 	m_middleShown = FALSE;
 	m_wellShown = FALSE;
 	m_mapImage = NULL;
@@ -547,6 +660,8 @@ LoadScreenBoard::LoadScreenBoard( void )
 
 LoadScreenBoard::~LoadScreenBoard( void )
 {
+	if( m_showcase )
+		TheDisplay->closeShowcase();
 	for( size_t each = 0; each < m_strings.size(); each++ )
 		TheDisplayStringManager->freeDisplayString( m_strings[ each ] );
 }
@@ -585,79 +700,20 @@ IRegion2D LoadScreenBoard::onScreen( const IRegion2D &at1080 ) const
 	return onScreen( at1080.lo.x, at1080.lo.y, at1080.hi.x, at1080.hi.y );
 }
 
-IRegion2D LoadScreenBoard::onTouch( Real left, Real top, Real right, Real bottom ) const
+UnicodeString LoadScreenTip( const char *tips, Int number )
 {
-	IRegion2D box;
-	box.lo.x = U( left );
-	box.lo.y = U( top );
-	box.hi.x = U( right );
-	box.hi.y = U( bottom );
-	return box;
-}
-
-/** A phone's map at the content's left, as large as a third of the board's width and the content's height
-	* allow, its aspect kept; an empty box where the board shows no middle. */
-void LoadScreenBoard::touchMap( IRegion2D &map ) const
-{
-	map.lo.x = map.hi.x = U( (Real)m_board.left );
-	map.lo.y = map.hi.y = U( (Real)m_board.contentTop );
-	if( !m_middleShown )
-		return;
-	const Real size = min( (Real)( m_board.contentBottom - m_board.contentTop ), ( m_board.right - m_board.left ) * 0.34f );
-	const Real wide = (Real)max( m_middle.map.hi.x - m_middle.map.lo.x, 1 );
-	const Real tall = (Real)max( m_middle.map.hi.y - m_middle.map.lo.y, 1 );
-	const Real scale = size / max( wide, tall );
-	map = onTouch( (Real)m_board.left, (Real)m_board.contentTop, m_board.left + wide * scale, m_board.contentTop + tall * scale );
-}
-
-/** A phone's player lines in units: right of the map, a line a player, a little gap between two teams,
-	* each line between 32 and 56 units as the room shares out. */
-void LoadScreenBoard::touchLines( Int &left, Int &right, Int &top, Int &bottom, Int &lineHeight ) const
-{
-	const Real mapRoom = m_middleShown ? min( (Real)( m_board.contentBottom - m_board.contentTop ), ( m_board.right - m_board.left ) * 0.34f ) + 24.0f : 0.0f;
-	left = m_board.left + REAL_TO_INT( mapRoom );
-	right = m_board.right;
-	top = m_board.contentTop;
-	bottom = m_board.contentBottom;
-	Int gaps = 0;
-	for( size_t each = 1; each < m_cards.size(); each++ )
-	{
-		if( m_cards[ each ].team != m_cards[ each - 1 ].team )
-			gaps += 8;
-	}
-	const Int count = max( (Int)m_cards.size(), 1 );
-	lineHeight = max( 32, min( 56, ( bottom - top - gaps ) / count ) );		// eight alone with their gaps fit at 32
-}
-
-/** Tip n of the board's tips (GUI:LoadTip1, GUI:LoadTip2, ..., or a mode's own); exists says whether
-	* there is one.  A mode's tip that names a span takes it on the wall clock at the match's speed, so
-	* it says what the player will see at any speed. */
-UnicodeString LoadScreenBoard::tipText( Int number, Bool *exists ) const
-{
-	if( m_tipKey == NULL )
-	{
-		if( exists )
-			*exists = FALSE;
-		return UnicodeString::TheEmptyString;
-	}
 	AsciiString label;
-	label.format( "%s%d", m_tipKey, number );
-	// probed first: the count runs one past the last tip, and fetching that one logs it as missing text
-	const Bool there = UIStyle::hasText( label.str() );
-	if( exists )
-		*exists = there;
-	if( !there )
-		return UnicodeString::TheEmptyString;
+	label.format( "%s%d", tips, number );
 	UnicodeString words = TheGameText->fetch( label );
 	Int seconds = -1;
-	if( strcmp( m_tipKey, "GUI:LoadTipDirectStrike" ) == 0 )
+	if( strcmp( tips, "GUI:LoadTipDirectStrike" ) == 0 )
 	{
 		if( number == 1 )
 			seconds = boardDirectStrikeSeconds( DIRECTSTRIKE_TICK_FRAMES );
 		else if( number == 2 )
 			seconds = boardDirectStrikeSeconds( DIRECTSTRIKE_LIFESPAN_FRAMES );
 	}
-	else if( strcmp( m_tipKey, "GUI:LoadTipApocalypse" ) == 0 )
+	else if( strcmp( tips, "GUI:LoadTipApocalypse" ) == 0 )
 	{
 		if( number == 2 )
 			seconds = LoadScreen_wallSeconds( APOCALYPSE_TELEGRAPH_SECONDS, GAME_SPEED_PERCENT );
@@ -671,6 +727,20 @@ UnicodeString LoadScreenBoard::tipText( Int number, Bool *exists ) const
 		words = formatted;
 	}
 	return words;
+}
+
+/** Tip n of the board's tips (GUI:LoadTip1, GUI:LoadTip2, ..., or a mode's own); exists says whether
+	* there is one. */
+UnicodeString LoadScreenBoard::tipText( Int number, Bool *exists ) const
+{
+	AsciiString label;
+	if( m_tipKey )
+		label.format( "%s%d", m_tipKey, number );
+	// probed first: the count runs one past the last tip, and fetching that one logs it as missing text
+	const Bool there = m_tipKey && UIStyle::hasText( label.str() );
+	if( exists )
+		*exists = there;
+	return there ? LoadScreenTip( m_tipKey, number ) : UnicodeString::TheEmptyString;
 }
 
 /** The starting money as the header and the rules say it. */
@@ -696,6 +766,22 @@ static UnicodeString boardSpeed( void )
 	AsciiString label;
 	label.format( "GUI:GameSpeedMissions%d", speed );
 	return TheGameText->fetch( label );
+}
+
+/** The unit a seat's player stands as: what the online server or the LAN's host said of him, else for this
+	* machine's own player what is kept here.  Empty for a computer, for a player without one and in a replay,
+	* whose header names none.  It may come from another player's game, so only what an army here trains counts. */
+static AsciiString boardOwnUnit( const GameSlot *slot, Bool isLocal, const std::vector< AsciiString > &trained )
+{
+	AsciiString unit;
+	const ThingTemplate *told = slot->getUnit() != 0 ? TheThingFactory->findByTemplateID( slot->getUnit() ) : NULL;
+	if( told )
+		unit = told->getName();
+	else if( slot->isHuman() && TheGameLogic->isInInternetGame() )
+		unit = OnlineUnitOfSeat( slot->getIP() );
+	if( unit.isEmpty() && isLocal )
+		unit = OnlineLocalUnit();
+	return std::find( trained.begin(), trained.end(), unit ) != trained.end() ? unit : AsciiString::TheEmptyString;
 }
 
 GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool cardBars )
@@ -731,6 +817,8 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 		SkirmishPreferences preferences;
 		observerNames.push_back( preferences.getUserName() );
 	}
+	std::vector< AsciiString > trained;
+	OnlineUnitsOfEveryArmy( trained );
 	std::vector< Int > lobbyTeam;
 	for( Int i = 0; i < MAX_SLOTS; ++i )
 	{
@@ -761,9 +849,11 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 		card.box.lo.x = card.box.lo.y = card.box.hi.x = card.box.hi.y = 0;
 		const Int sideIndex = realSides ? slot->getPlayerTemplate() : slot->getApparentPlayerTemplate();
 		card.armyWords = TheGameText->fetch( "GUI:Random" );
+		card.vehicle = LoadShowcase_signatureUnit( NULL );
 		if( sideIndex >= 0 )
 		{
 			const PlayerTemplate *side = ThePlayerTemplateStore->getNthPlayerTemplate( sideIndex );
+			card.vehicle = LoadShowcase_signatureUnit( side->getName().str() );
 			card.portrait = UIStyle::factionPortrait( side );
 			card.armyWords = side->getDisplayName();
 			// the general's Challenge persona, the one the portrait is: his name and his strategy
@@ -777,6 +867,8 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 				card.personaWords.concat( TheGameText->fetch( general->getBioStrategy() ) );
 			}
 		}
+		card.unit = boardOwnUnit( slot, card.local, trained );
+		card.skins = card.local ? TankSkin_localLoadout() : slot->getSkins();
 		card.nameWords = slot->getName();
 		// a Direct Strike team is the start's side of the lane, as the director allies them, whatever
 		// team number the seat came with (an -autoskirmish seat has none); the start is dealt by now
@@ -1144,7 +1236,7 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 	for( size_t each = 0; each < m_cards.size(); each++ )
 	{
 		BoardCard &card = m_cards[ each ];
-		const Bool line = card.kind == LOAD_ROW_LINE || m_touch;		// a phone's rows are all lines
+		const Bool line = card.kind == LOAD_ROW_LINE;
 		card.name = text( card.nameWords, font( line ? BOARD_BODY : BOARD_NAME ) );
 		card.army = text( card.armyWords, font( line ? BOARD_SMALL : BOARD_BODY ) );
 		if( !line && !card.personaWords.isEmpty() )
@@ -1153,6 +1245,73 @@ GameWindow *LoadScreenBoard::create( GameInfo *game, const char *modeLabel, Bool
 			card.detail = text( card.detailWords, font( line ? BOARD_SMALL : BOARD_BODY ) );
 		card.figure = text( UIStyle::percentText( max( card.percent, 0 ) ), font( line ? BOARD_BODY : BOARD_NAME ) );
 		fitCard( card );
+	}
+
+	// the showcase: with its scene there, every team in turn on the hill, a
+	// free-for-all all on one stage; the watchers are on no card, so on no hill
+	m_showcase = !TheGlobalData->m_headless && !teams.empty() && TheDisplay->openShowcase();
+	if( m_showcase )
+	{
+		const Bool oneStage = freeForAll || teams.size() == 1;
+		for( size_t t = 0; t < ( oneStage ? 1 : teams.size() ); t++ )
+		{
+			BoardStage stage;
+			stage.groundPlatesMade = stage.airPlatesMade = FALSE;
+			stage.litMs = 0;
+			LoadShowcaseHalves halves = { FALSE, FALSE };
+			stage.color = teamColor[ t ];
+			if( apocalypse )
+				stage.words = UIStyle::capitals( TheGameText->fetch( "GUI:LoadSurvivors" ) );
+			else if( freeForAll )
+			{
+				stage.words = UIStyle::capitals( TheGameText->fetch( "GUI:LoadFreeForAll" ) );
+				stage.color = LobbyTeamColor( -1 );
+			}
+			else
+			{
+				UnicodeString label;
+				label.format( TheGameText->fetch( "GUI:LoadTeam" ), teamNumber[ t ] );
+				stage.words = UIStyle::capitals( label );
+			}
+			// the team's first seat is the hero, front and centre: the host's, or the lobby's first
+			std::vector< Int > members = teams[ t ].members;
+			if( oneStage )
+			{
+				members.clear();
+				for( Int each = 0; each < count; each++ )
+					members.push_back( each );
+			}
+			for( size_t m = 0; m < members.size() && m < (size_t)LOAD_SHOWCASE_MOST; m++ )
+			{
+				const Int each = members[ m ];
+				Display::ShowcaseUnit unit;
+				const BoardCard &card = m_cards[ each ];
+				unit.templateName = card.unit.isNotEmpty() ? card.unit : card.vehicle;
+				unit.standIn = card.vehicle;
+				unit.skins = card.skins;
+				unit.house = card.color;
+				const ThingTemplate *stands = TheThingFactory->findTemplate( unit.templateName, FALSE );
+				unit.flies = stands && stands->isKindOf( KINDOF_AIRCRAFT );
+				( unit.flies ? halves.air : halves.ground ) = TRUE;
+				unit.shown = FALSE;
+				unit.row = 0;
+				unit.feetX = unit.feetY = 0.0f;
+				unit.box.lo.x = unit.box.lo.y = unit.box.hi.x = unit.box.hi.y = 0;
+				stage.cards.push_back( each );
+				stage.units.push_back( unit );
+			}
+			m_stages.push_back( stage );
+			m_stageHalves.push_back( halves );
+		}
+		// the header's subtitle: the map and the format
+		UnicodeString words = mapName;
+		if( !makeup.isEmpty() )
+		{
+			words.concat( BOARD_DOT );
+			words.concat( makeup );
+		}
+		m_showSubtitle = text( words, font( BOARD_SUBTITLE ) );
+		m_measure = text( UnicodeString::TheEmptyString, font( BOARD_NAME, TRUE ) );
 	}
 
 	refreshLabel();
@@ -1241,19 +1400,6 @@ void LoadScreenBoard::fitCard( BoardCard &card )
 	cardFrame( card, portrait, textLeft, textRight, textMiddle );
 	GameFont *nameFont = card.name->getFont();
 	const Int badgeRoom = card.badge ? nameFont->height * 3 / 4 + scaled( 10 ) : 0;
-	if( m_touch )
-	{
-		// a phone's line (touchLines): the name in its first third, the army in the next quarter, the rest
-		// the load or a computer's personality
-		Int left, right, top, bottom, lineHeight;
-		touchLines( left, right, top, bottom, lineHeight );
-		const Real words = (Real)( right - left - lineHeight - 12 );
-		card.name->setText( UIStyle::fitName( card.nameWords, nameFont, U( words * 0.36f - 12.0f ) - badgeRoom ) );
-		card.army->setText( UIStyle::fitText( card.armyWords, card.army->getFont(), U( words * 0.26f - 12.0f ) ) );
-		if( card.detail )
-			card.detail->setText( UIStyle::fitText( card.detailWords, card.detail->getFont(), U( words * 0.38f - ( card.disc ? 30.0f : 0.0f ) ) ) );
-		return;
-	}
 	if( card.kind == LOAD_ROW_LINE )
 	{
 		card.name->setText( UIStyle::fitName( card.nameWords, nameFont, scaled( 168 ) - badgeRoom ) );
@@ -1281,36 +1427,34 @@ void LoadScreenBoard::fitCard( BoardCard &card )
 	* one line. */
 void LoadScreenBoard::prepare( const UnicodeString &titleInCapitals, const UnicodeString &subtitle, Bool titleIsName, const char *tipKey )
 {
-	GameFont *titleFont = font( titleSize(), TRUE );
-	GameFont *subtitleFont = font( m_touch ? BOARD_CAPS : BOARD_SUBTITLE );
+	GameFont *titleFont = font( BOARD_TITLE, TRUE );
+	GameFont *subtitleFont = font( BOARD_SUBTITLE );
 	GameFont *wordmarkFont = font( BOARD_NAME, TRUE );
-	// a mission's picture is the game's own logo art; a phone's title bar has no room for it
-	m_showWordmark = m_kind != BOARD_MISSION && !m_touch;
+	// a mission's picture is the game's own logo art
+	m_showWordmark = m_kind != BOARD_MISSION;
 	m_wordmark[ 0 ] = text( UnicodeString( u"Zero Hour" ), wordmarkFont );
 	m_wordmark[ 1 ] = text( UnicodeString( u" Reforged" ), wordmarkFont );
 	m_subtitle = text( subtitle, subtitleFont );
 
-	Int right = m_touch ? U( (Real)m_board.right ) : X( (Real)LOAD_RIGHT );
+	Int right = X( (Real)LOAD_RIGHT );
 	if( m_showWordmark )
 		right -= boardStringWidth( m_wordmark[ 0 ] ) + boardStringWidth( m_wordmark[ 1 ] ) + scaled( 48 );
 	// the right edge of a mission's title row is its count and pips, which stand in the last 420
 	if( m_kind == BOARD_MISSION )
-		right -= m_touch ? U( 300.0f ) : scaled( 420 );
-	const Int room = right - ( m_touch ? U( (Real)m_board.left ) : X( (Real)LOAD_LEFT ) );
+		right -= scaled( 420 );
+	const Int room = right - X( (Real)LOAD_LEFT );
 	m_titleWords = titleInCapitals;
-	// a phone's subtitle stands under the title, so the title has the whole row
-	const Int titleMost = m_touch ? room : room * 3 / 5;
+	const Int titleMost = room * 3 / 5;
 	if( UIStyle::trackedWidth( m_titleWords, titleFont, BOARD_TITLE_TRACKING ) > titleMost )
 	{
 		const Int untracked = titleMost - scaled( BOARD_TITLE_TRACKING ) * titleInCapitals.getLength();
 		m_titleWords = titleIsName ? UIStyle::fitName( titleInCapitals, titleFont, untracked ) : UIStyle::fitText( titleInCapitals, titleFont, untracked );
 	}
 	const Int titleWidth = UIStyle::trackedWidth( m_titleWords, titleFont, BOARD_TITLE_TRACKING );
-	m_subtitle->setText( UIStyle::fitText( subtitle, subtitleFont, m_touch ? room : room - titleWidth - scaled( 24 ) ) );
+	m_subtitle->setText( UIStyle::fitText( subtitle, subtitleFont, room - titleWidth - scaled( 24 ) ) );
 
-	// the foot: the TIP chip and a tip on one line beside it; one that wants a second line never shows.  A
-	// phone's foot is the load bar alone: its rows need the room a tip line takes
-	m_tipKey = m_touch ? NULL : tipKey;
+	// the foot: the TIP chip and a tip on one line beside it; one that wants a second line never shows
+	m_tipKey = tipKey;
 	m_tipLabel = UIStyle::capitals( TheGameText->fetch( "GUI:LoadTip" ) );
 	m_tip = text( UnicodeString::TheEmptyString, font( BOARD_BODY ) );
 	m_tips.clear();
@@ -1347,7 +1491,7 @@ void LoadScreenBoard::refreshLabel( void )
 	if( m_rejoinShown != -2 || m_kind == BOARD_TRANSFER )
 		return;
 	UnicodeString words;
-	if( m_network && m_localPercent > 100 )
+	if( m_network && m_localPercent > 100 && m_barShown >= 100.0f )
 	{
 		const BoardCard *slowest = NULL;
 		for( size_t each = 0; each < m_cards.size(); each++ )
@@ -1363,7 +1507,7 @@ void LoadScreenBoard::refreshLabel( void )
 	}
 	else
 	{
-		words.format( m_progressFormat, min( max( m_localPercent, 0 ), 100 ) );
+		words.format( m_progressFormat, REAL_TO_INT_FLOOR( m_barShown ) );
 		words = UIStyle::capitals( words );
 	}
 	m_label = words;
@@ -1394,18 +1538,14 @@ GameWindow *LoadScreenBoard::createMission( GameWindow *parent, const UnicodeStr
 	// the briefing the mission's load always had and never showed, on glass over the left of the
 	// picture, a line every 44 and the box grown to hold them
 	m_briefingHead = UIStyle::capitals( TheGameText->fetch( "GUI:LoadBriefing" ) );
-	// a phone's in body type, wrapped to its glass over the left three fifths of the board
-	GameFont *lineFont = font( m_touch ? BOARD_BODY : BOARD_NAME );
+	GameFont *lineFont = font( BOARD_NAME );
 	Int y = LOAD_BRIEFING_TOP + 20 + LOAD_SECTION_HEAD + 4;
 	for( Int line = 0; line < briefingLines; line++ )
 	{
 		if( briefing[ line ].isEmpty() )
 			continue;
 		DisplayString *words = text( briefing[ line ], lineFont );
-		if( m_touch )
-			words->setWordWrap( U( ( m_board.right - m_board.left ) * 0.6f - 48.0f ) );
-		else
-			words->setWordWrap( scaled( (Real)( LOAD_BRIEFING_RIGHT - LOAD_LEFT - 48 ) ) );
+		words->setWordWrap( scaled( (Real)( LOAD_BRIEFING_RIGHT - LOAD_LEFT - 48 ) ) );
 		m_briefing.push_back( words );
 		const Int lines = max( 1, ( boardStringHeight( words ) + lineFont->height / 2 ) / max( 1, lineFont->height ) );
 		y += LOAD_BRIEFING_PITCH * lines;
@@ -1442,7 +1582,7 @@ GameWindow *LoadScreenBoard::createTransfer( GameInfo *game, const char *modeLab
 		row.color = TheMultiplayerSettings->getColor( slot->getApparentColor() )->getColor();
 		row.local = i == game->getLocalSlotNum();
 		row.percent = i == 0 || slot->hasMap() ? -1 : 0;
-		const Int nameRoom = m_touch ? U( ( m_board.right - m_board.left ) * 0.36f - 30.0f ) : scaled( 290 - 22 );
+		const Int nameRoom = scaled( 290 - 22 );
 		row.name = text( UIStyle::fitName( slot->getName(), font( BOARD_NAME ), nameRoom ), font( BOARD_NAME ) );
 		row.state = text( UnicodeString::TheEmptyString, font( BOARD_BODY ) );
 		row.figure = text( UIStyle::percentText( 0 ), font( BOARD_NAME ) );
@@ -1481,7 +1621,7 @@ void LoadScreenBoard::setTransfer( Int slot, Int percent, const UnicodeString &s
 		BoardTransfer &row = m_transfers[ each ];
 		if( row.slot != slot )
 			continue;
-		const Int stateRoom = m_touch ? U( ( m_board.right - m_board.left ) * 0.26f - 16.0f ) : scaled( 470 - 300 );
+		const Int stateRoom = scaled( 470 - 300 );
 		row.state->setText( UIStyle::fitText( state, row.state->getFont(), stateRoom ) );
 		if( row.percent >= 0 )
 		{
@@ -1504,8 +1644,7 @@ void LoadScreenBoard::setTransfer( Int slot, Int percent, const UnicodeString &s
 void LoadScreenBoard::setTransferFoot( const UnicodeString *file, const UnicodeString *timeout )
 {
 	if( file && m_transferFile )
-		m_transferFile->setText( UIStyle::fitText( *file, m_transferFile->getFont(),
-			m_touch ? U( ( m_board.right - m_board.left ) * 0.7f ) : scaled( (Real)LOAD_TRANSFER_WIDTH ) ) );
+		m_transferFile->setText( UIStyle::fitText( *file, m_transferFile->getFont(), scaled( (Real)LOAD_TRANSFER_WIDTH ) ) );
 	if( timeout && m_transferTimeout )
 		m_transferTimeout->setText( *timeout );
 }
@@ -1528,6 +1667,40 @@ void LoadScreenBoard::setProgress( Int slot, Int percent )
 	card->percent = percent;
 	card->figure->setText( UIStyle::percentText( percent ) );
 	refreshLabel();
+}
+
+/** The bar a picture on: a match's or a mission's fills toward the percent at its pace, so a step that
+	* jumps is seen filling; a transfer's and a rejoin's show their own figure as it is, which can go back. */
+void LoadScreenBoard::fillBar( void )
+{
+	const UnsignedInt now = Clock_Milliseconds();
+	if( m_kind == BOARD_TRANSFER || m_rejoinShown != -2 )
+		m_barShown = (Real)min( max( m_localPercent, 0 ), 100 );
+	else if( m_barWall != 0 )
+	{
+		const Int before = REAL_TO_INT_FLOOR( m_barShown );
+		m_barShown = LoadBar_fill( m_barShown, m_localPercent, now - m_barWall );
+		if( REAL_TO_INT_FLOOR( m_barShown ) != before )
+			refreshLabel();
+	}
+	m_barWall = now;
+}
+
+Bool LoadScreenBoard::settled( void ) const
+{
+	if( LoadBoard_unseen( m_barWall, Clock_Milliseconds() ) )
+		return TRUE;
+	if( m_barShown < (Real)min( max( m_localPercent, 0 ), 100 ) )
+		return FALSE;
+	// a scene that never draws whole lights no team: two whole cycles end the wait
+	if( m_showClock >= 2 * LoadShowcase_cycle( m_stageHalves ) + LOAD_SHOWCASE_LEAST_MS )
+		return TRUE;
+	for( size_t each = 0; each < m_stages.size(); each++ )
+	{
+		if( m_stages[ each ].litMs < m_stageHalves[ each ].least() )
+			return FALSE;
+	}
+	return TRUE;
 }
 
 void LoadScreenBoard::setLocalProgress( Int percent )
@@ -1563,6 +1736,7 @@ void LoadScreenBoard::drawWindow( GameWindow *window, WinInstanceData *instData 
 
 void LoadScreenBoard::draw( void )
 {
+	fillBar();
 	if( m_tips.size() > 1 && Clock_Milliseconds() - m_tipSince > BOARD_TIP_MILLISECONDS )
 	{
 		m_tipAt = ( m_tipAt + 1 ) % (Int)m_tips.size();
@@ -1573,28 +1747,14 @@ void LoadScreenBoard::draw( void )
 	// hidden or made, or where no window's picture shows
 	if( m_ground )
 		TheDisplay->drawFillRect( 0, 0, m_width, m_height, UIStyle::GROUND );
-	if( m_backdrop )
-		UIStyle::coverImage( m_backdrop, 0, 0, m_width, m_height );
-	if( m_touch )
+	if( m_showcase )
 	{
-		if( m_kind == BOARD_MISSION )
-			drawTouchMission();
-		else
-		{
-			IRegion2D screen;
-			screen.lo.x = screen.lo.y = 0;
-			screen.hi.x = m_width;
-			screen.hi.y = m_height;
-			UIStyle::glass( screen, 168 );
-			if( m_kind == BOARD_TRANSFER )
-				drawTouchTransfer();
-			else
-				drawTouchMatch();
-		}
-		drawTouchHeader();
-		drawTouchFoot();
+		drawShowcase();
+		drawFoot();
 		return;
 	}
+	if( m_backdrop )
+		UIStyle::coverImage( m_backdrop, 0, 0, m_width, m_height );
 	if( m_kind == BOARD_MISSION )
 		drawMission();
 	else
@@ -1651,7 +1811,7 @@ void LoadScreenBoard::drawFoot( void )
 		UIStyle::drawTracked( m_tipLabel, capsFont, left + scaled( 10 ), tipMiddle - capsFont->height / 2, UIStyle::ACTIVE, UIStyle::MENU_LABEL_TRACKING );
 		m_tip->draw( left + chip + scaled( 18 ), tipMiddle - boardStringHeight( m_tip ) / 2, UIStyle::INK, BOARD_SHADOW );
 	}
-	boardDrawLoadBar( onScreen( LOAD_LEFT, LOAD_BAR_TOP, LOAD_RIGHT, LOAD_BAR_BOTTOM ), m_localPercent, m_label,
+	boardDrawLoadBar( onScreen( LOAD_LEFT, LOAD_BAR_TOP, LOAD_RIGHT, LOAD_BAR_BOTTOM ), REAL_TO_INT_FLOOR( m_barShown ), m_label,
 		font( BOARD_NAME, TRUE ), BOARD_BAR_TRACKING );
 }
 
@@ -1962,6 +2122,222 @@ void LoadScreenBoard::drawMatch( void )
 		drawMiddle();
 }
 
+/** The versus showcase (the owner's stills of 2026-12-14 under C:\zhr-proofs\2026-12-14\loadscreen-3d\natural2):
+	* the hill drawn over the whole screen, a team at a time on the wall clock, a plate under each unit's
+	* feet, black between two teams; glass only under the header and the foot, as on a mission's load, and
+	* the team's head where the map's title stands. */
+void LoadScreenBoard::drawShowcase( void )
+{
+	// the showcase's clock: a picture the load held back moves it LOAD_SHOWCASE_STEP_MOST_MS at most, so
+	// the drift and the fades go on from where they stopped rather than jump
+	const UnsignedInt now = Clock_Milliseconds();
+	const UnsignedInt step = m_showWall == 0 ? 0 : min( now - m_showWall, LOAD_SHOWCASE_STEP_MOST_MS );
+	m_showWall = now;
+	m_showClock += step;
+	const UnsignedInt elapsed = m_showClock;
+	Real black = 0.0f;
+	UnsignedInt into = 0;
+	const Int at = LoadShowcase_stage( elapsed, m_stageHalves, &black, &into );
+	BoardStage &stage = m_stages[ at ];
+	const Real up = m_stageHalves[ at ].up( into );
+
+	IRegion2D board;
+	board.lo.x = X( 0.0f );
+	board.lo.y = Y( 0.0f );
+	board.hi.x = X( 1920.0f );
+	board.hi.y = Y( 1080.0f );
+	// nothing stands until the scene has drawn whole (its programs compiling): black, as between two teams
+	const Bool standing = TheDisplay->drawShowcase( at, stage.units, board, (Real)elapsed / 1000.0f, up );
+	if( !standing )
+		black = 1.0f;
+	// out of the fade's darker half the team counts as seen toward its least time
+	if( black < 0.5f )
+		stage.litMs += step;
+
+	// the plates are laid out on the first frame the team stands, and its aircraft fly level, then hang from
+	// the feet as they drift
+	Bool &platesMade = up > 0.0f ? stage.airPlatesMade : stage.groundPlatesMade;
+	if( standing && !platesMade && ( up <= 0.0f || up >= 1.0f ) )
+	{
+		platesMade = TRUE;
+		makePlates( stage );
+	}
+	const Real shade = m_stageHalves[ at ].plates( into );
+	const auto faded = [ shade ]( Color color )
+	{
+		UnsignedByte red, green, blue, alpha;
+		GameGetColorComponents( color, &red, &green, &blue, &alpha );
+		return GameMakeColor( red, green, blue, REAL_TO_INT( alpha * shade ) );
+	};
+	GameFont *capsFont = font( BOARD_CAPS, TRUE );
+	for( size_t each = 0; each < stage.plates.size() && shade > 0.0f; each++ )
+	{
+		const BoardPlate &plate = stage.plates[ each ];
+		const Display::ShowcaseUnit &unit = stage.units[ plate.unit ];
+		if( !unit.shown )
+			continue;
+		const BoardCard &card = m_cards[ plate.card ];
+		const Real feetX = ( unit.feetX - m_fit.x ) / m_fit.scale;
+		const Real feetY = ( unit.feetY - m_fit.y ) / m_fit.scale;
+		IRegion2D box;
+		box.lo.x = X( feetX + plate.left );
+		box.lo.y = Y( feetY + plate.top );
+		box.hi.x = X( feetX + plate.left + plate.width );
+		box.hi.y = Y( feetY + plate.top + plate.height );
+		const Int width = box.hi.x - box.lo.x;
+		UIStyle::glass( box, REAL_TO_INT( 200 * shade ) );
+		TheDisplay->drawOpenRect( box.lo.x, box.lo.y, width, box.hi.y - box.lo.y, 1.0f, faded( UIStyle::FRAME ) );
+		UIStyle::litLine( box.lo.x + 1, box.lo.y, width - 2, max( 2, scaled( 2 ) ), faded( UIStyle::readable( card.color ) ) );
+		const Int nameTop = box.lo.y + scaled( 8 );
+		plate.name->draw( ( box.lo.x + box.hi.x - boardStringWidth( plate.name ) ) / 2,
+			nameTop + ( scaled( (Real)( plate.size + 10 ) ) - boardStringHeight( plate.name ) ) / 2,
+			faded( card.local ? UIStyle::GOLD : UIStyle::INK ), faded( BOARD_SHADOW ) );
+		if( !plate.generalWords.isEmpty() )
+		{
+			const Int generalWidth = UIStyle::trackedWidth( plate.generalWords, capsFont, 1.2f );
+			UIStyle::drawTracked( plate.generalWords, capsFont, ( box.lo.x + box.hi.x - generalWidth ) / 2,
+				nameTop + scaled( (Real)( plate.size + 12 ) ), faded( UIStyle::MUTED ), 1.2f );
+		}
+	}
+
+	if( black > 0.0f )
+		TheDisplay->drawFillRect( 0, 0, m_width, m_height, GameMakeColor( 0, 0, 0, REAL_TO_INT( min( black, 1.0f ) * 255.0f ) ) );
+	UIStyle::glass( onScreen( UIStyle::MENU_PANEL_LEFT, UIStyle::MENU_PANEL_TOP, UIStyle::MENU_PANEL_RIGHT, LOAD_MISSION_HEADER_BOTTOM ), 168 );
+	UIStyle::glass( onScreen( UIStyle::MENU_PANEL_LEFT, LOAD_MISSION_FOOT_TOP, UIStyle::MENU_PANEL_RIGHT, UIStyle::MENU_PANEL_BOTTOM ), 168 );
+	UIStyle::frameA( onScreen( UIStyle::MENU_PANEL_LEFT, UIStyle::MENU_PANEL_TOP, UIStyle::MENU_PANEL_RIGHT, UIStyle::MENU_PANEL_BOTTOM ) );
+	drawShowcaseHeader( stage );
+}
+
+/** The team's head at title size where the map's title stands: its lit bar, TEAM n, the chevrons, READY
+	* and the count; the map and the format after it, the wordmark at the right, the header rule. */
+void LoadScreenBoard::drawShowcaseHeader( const BoardStage &stage )
+{
+	GameFont *titleFont = font( BOARD_TITLE, TRUE );
+	GameFont *capsFont = font( BOARD_CAPS, TRUE );
+	GameFont *figureFont = font( BOARD_NAME );
+	const Int middle = ( Y( (Real)LOAD_TITLE_TOP ) + Y( (Real)LOAD_TITLE_BOTTOM ) ) / 2;
+	const Color lit = UIStyle::readable( stage.color );
+	UIStyle::litLine( X( (Real)LOAD_LEFT ), middle - scaled( 20 ), max( 2, scaled( 4 ) ), scaled( 40 ), lit );
+	Int x = X( (Real)( LOAD_LEFT + 16 ) );
+	x += UIStyle::drawTracked( stage.words, titleFont, x, middle - titleFont->height / 2, UIStyle::INK, BOARD_TITLE_TRACKING ) + scaled( 16 );
+	boardDrawChevrons( x, middle, scaled( 14 ), 1, lit );
+	x += scaled( 36 );
+	// a rejoining seat counts nobody: nobody is loading but itself
+	if( !m_rejoining )
+	{
+		Int ready = 0;
+		for( size_t each = 0; each < stage.cards.size(); each++ )
+		{
+			const BoardCard &card = m_cards[ stage.cards[ each ] ];
+			if( card.ai || card.percent < 0 || card.percent >= 100 )
+				ready++;
+		}
+		x += UIStyle::drawTracked( m_readyWords, capsFont, x, middle - capsFont->height / 2, UIStyle::ACTIVE, 1.4f ) + scaled( 10 );
+		UnicodeString figure;
+		figure.format( u"%d/%d", ready, (Int)stage.cards.size() );
+		x += UIStyle::drawTracked( figure, figureFont, x, middle - figureFont->height / 2 - scaled( 1 ), UIStyle::INK, 0.0f );
+	}
+	if( m_showSubtitle && m_showSubtitle->getTextLength() > 0 )
+		m_showSubtitle->draw( x + scaled( 32 ), middle - boardStringHeight( m_showSubtitle ) / 2, UIStyle::MUTED, BOARD_SHADOW );
+	UIStyle::wordmark( m_wordmark, X( (Real)LOAD_RIGHT ), middle - boardStringHeight( m_wordmark[ 0 ] ) / 2 );
+	const IRegion2D rule = onScreen( UIStyle::MENU_PANEL_LEFT + 2, LOAD_HEADER_RULE, UIStyle::MENU_PANEL_RIGHT - 2, LOAD_HEADER_RULE + 2 );
+	UIStyle::litLine( rule.lo.x, rule.lo.y, rule.hi.x - rule.lo.x, max( 1, rule.hi.y - rule.lo.y ), UIStyle::FRAME );
+}
+
+/** The plates by the proof's round-4 rule: a row at a time from the hero's mound back, nearest the middle
+	* first, one type a row, the largest the whole row clears at (24 down to 18 with the general's line, then
+	* the name alone down to 14); past LOAD_SHOWCASE_NAMED_MOST on a stage only the two front rows are named,
+	* by name alone.  A row that clears at no size goes unnamed. */
+void LoadScreenBoard::makePlates( BoardStage &stage )
+{
+	const Int count = (Int)stage.units.size();
+	std::vector< LoadShowcaseBox > boxes( count );
+	std::vector< Real > feetX( count ), feetY( count );
+	Int deepest = 0, shown = 0;
+	for( Int u = 0; u < count; u++ )
+	{
+		const Display::ShowcaseUnit &unit = stage.units[ u ];
+		LoadShowcaseBox box = { -1e4f, -1e4f, -1e4f, -1e4f };
+		if( unit.shown )
+		{
+			box.left = ( unit.box.lo.x - m_fit.x ) / m_fit.scale;
+			box.top = ( unit.box.lo.y - m_fit.y ) / m_fit.scale;
+			box.right = ( unit.box.hi.x - m_fit.x ) / m_fit.scale;
+			box.bottom = ( unit.box.hi.y - m_fit.y ) / m_fit.scale;
+			deepest = max( deepest, unit.row );
+			shown++;
+		}
+		boxes[ u ] = box;
+		feetX[ u ] = ( unit.feetX - m_fit.x ) / m_fit.scale;
+		feetY[ u ] = ( unit.feetY - m_fit.y ) / m_fit.scale;
+	}
+	const Bool many = shown > LOAD_SHOWCASE_NAMED_MOST;
+	GameFont *capsFont = font( BOARD_CAPS, TRUE );
+	static const Int sizes[] = { BOARD_NAME, 22, 20, 18, 16, 14 };
+	std::vector< LoadShowcaseBox > placed;
+	for( Int row = 0; row < LOAD_SHOWCASE_ROWS && !( many && row > 1 ); row++ )
+	{
+		std::vector< Int > members;
+		for( Int u = 0; u < count; u++ )
+		{
+			if( stage.units[ u ].shown && stage.units[ u ].row == row )
+				members.push_back( u );
+		}
+		if( members.empty() )
+			continue;
+		std::stable_sort( members.begin(), members.end(),
+			[ &feetX ]( Int a, Int b ) { return fabsf( feetX[ a ] - 960.0f ) < fabsf( feetX[ b ] - 960.0f ); } );
+		Bool done = FALSE;
+		for( Int withGeneral = many ? 0 : 1; withGeneral >= 0 && !done; withGeneral-- )
+		{
+			for( Int k = 0; k < ( withGeneral ? 4 : 6 ) && !done; k++ )
+			{
+				const Int size = sizes[ k ];
+				std::vector< LoadShowcaseBox > taken = placed;
+				std::vector< BoardPlate > made;
+				for( size_t m = 0; m < members.size(); m++ )
+				{
+					const Int u = members[ m ];
+					const BoardCard &card = m_cards[ stage.cards[ u ] ];
+					m_measure->setFont( font( size, TRUE ) );
+					m_measure->setText( card.nameWords );
+					Real width = boardStringWidth( m_measure ) / m_fit.scale;
+					BoardPlate plate;
+					plate.card = stage.cards[ u ];
+					plate.unit = u;
+					plate.name = NULL;
+					plate.size = size;
+					if( withGeneral )
+					{
+						plate.generalWords = UIStyle::capitals( card.armyWords );
+						width = max( width, UIStyle::trackedWidth( plate.generalWords, capsFont, 1.2f ) / m_fit.scale );
+					}
+					plate.width = width + 28.0f;
+					plate.height = (Real)( size + 10 + ( withGeneral ? BOARD_CAPS + 2 : 0 ) + 16 );
+					LoadShowcaseBox box;
+					if( !LoadShowcase_plate( feetX[ u ], feetY[ u ], u, boxes, row == deepest && row > 0, plate.width, plate.height, taken, &box ) )
+						break;
+					taken.push_back( box );
+					plate.left = box.left - feetX[ u ];
+					plate.top = box.top - feetY[ u ];
+					made.push_back( plate );
+				}
+				if( made.size() != members.size() )
+					continue;
+				done = TRUE;
+				placed = taken;
+				for( size_t m = 0; m < made.size(); m++ )
+				{
+					made[ m ].name = text( m_cards[ made[ m ].card ].nameWords, font( made[ m ].size, TRUE ) );
+					stage.plates.push_back( made[ m ] );
+				}
+			}
+		}
+		if( !done )
+			DEBUG_LOG(("SHOWCASE row %d of %d crowded: its names left out\n", row, count));
+	}
+}
+
 /** The mission's own picture stays the screen: frame A closes it, glass only under the header, the
 	* briefing and the foot; the mission count and its pips at the title row's right. */
 void LoadScreenBoard::drawMission( void )
@@ -2045,205 +2421,6 @@ void LoadScreenBoard::drawTransfer( void )
 		}
 		else if( done )	// had the map: the channel full and dim
 			drawChannel( channelLeft, right - figureRoom - scaled( 12 ), middle, max( 2, scaled( 10 ) ), 100, row.color );
-	}
-}
-
-//-------------------------------------------------------------------------------------------------
-// The phone's form (the wrapper's docs/plans/ANDROID-TOUCH-MENUS.md): EndScreenLayout.h's touch board,
-// the title with its subtitle under it in the bar, the map at the content's left and a line a player
-// beside it, the load bar on the key row.  The rules, the nights and the tips stay the desktop's: the
-// lines take their room.
-//-------------------------------------------------------------------------------------------------
-void LoadScreenBoard::drawTouchHeader( void )
-{
-	GameFont *titleFont = font( titleSize(), TRUE );
-	const Int left = U( (Real)m_board.left );
-	UIStyle::drawTracked( m_titleWords, titleFont, left, U( m_board.top + 17.0f ) - titleFont->height / 2, UIStyle::INK, BOARD_TITLE_TRACKING );
-	if( m_subtitle && m_subtitle->getTextLength() > 0 )
-		m_subtitle->draw( left, U( m_board.top + 44.0f ) - boardStringHeight( m_subtitle ) / 2, UIStyle::MUTED, BOARD_SHADOW );
-	UIStyle::litLine( left, U( (Real)m_board.ruleY ), U( (Real)m_board.right ) - left, max( 1, U( 2.0f ) ), UIStyle::FRAME );
-}
-
-/** The load bar on the key row; a transfer's file and its time left on a line over it. */
-void LoadScreenBoard::drawTouchFoot( void )
-{
-	if( m_kind == BOARD_TRANSFER )
-	{
-		const Int middle = U( m_board.keysTop - 16.0f );
-		if( m_transferFile )
-			m_transferFile->draw( U( (Real)m_board.left ), middle - boardStringHeight( m_transferFile ) / 2, UIStyle::MUTED, BOARD_SHADOW );
-		if( m_transferTimeout )
-			m_transferTimeout->draw( U( (Real)m_board.right ) - boardStringWidth( m_transferTimeout ), middle - boardStringHeight( m_transferTimeout ) / 2,
-				UIStyle::INK, BOARD_SHADOW );
-	}
-	boardDrawLoadBar( onTouch( (Real)m_board.left, m_board.keysTop + 8.0f, (Real)m_board.right, m_board.keysBottom - 8.0f ), m_localPercent, m_label,
-		font( BOARD_NAME, TRUE ), BOARD_BAR_TRACKING );
-}
-
-void LoadScreenBoard::drawTouchMatch( void )
-{
-	IRegion2D map;
-	touchMap( map );
-	const Int mapWidth = map.hi.x - map.lo.x;
-	const Int mapHeight = map.hi.y - map.lo.y;
-	if( mapWidth > 0 && ( m_wellShown || m_mapImage == NULL ) )
-	{
-		TheDisplay->drawFillRect( map.lo.x, map.lo.y, mapWidth, mapHeight, GameMakeColor( 6, 8, 18, 200 ) );
-		TheDisplay->drawOpenRect( map.lo.x, map.lo.y, mapWidth, mapHeight, 1.0f, UIStyle::FRAME );
-		if( m_unknownSmall )
-			m_unknownSmall->draw( ( map.lo.x + map.hi.x - boardStringWidth( m_unknownSmall ) ) / 2,
-				( map.lo.y + map.hi.y - boardStringHeight( m_unknownSmall ) ) / 2, UIStyle::MUTED, BOARD_SHADOW );
-	}
-	else if( mapWidth > 0 )
-	{
-		TheDisplay->drawImage( m_mapImage, map.lo.x, map.lo.y, map.hi.x, map.hi.y );
-		TheDisplay->drawOpenRect( map.lo.x - 1, map.lo.y - 1, mapWidth + 2, mapHeight + 2, 1.0f, UIStyle::FRAME );
-		// the start spots, from the desktop's map box onto this one
-		const Int wide = max( m_middle.map.hi.x - m_middle.map.lo.x, 1 );
-		const Int tall = max( m_middle.map.hi.y - m_middle.map.lo.y, 1 );
-		for( size_t each = 0; each < m_spotAt.size(); each++ )
-		{
-			const BoardCard &card = m_cards[ m_spotCard[ each ] ];
-			const Int x = map.lo.x + ( m_spotAt[ each ].x - m_middle.map.lo.x ) * mapWidth / wide;
-			const Int y = map.lo.y + ( m_spotAt[ each ].y - m_middle.map.lo.y ) * mapHeight / tall;
-			boardDrawDisc( x, y, U( 13.0f ), card.color, card.disc );
-		}
-	}
-
-	Int left, right, top, bottom, lineHeight;
-	touchLines( left, right, top, bottom, lineHeight );
-	const Real words = (Real)( right - left - lineHeight - 12 );
-	const Real textLeft = (Real)( left + lineHeight + 12 );
-	Real y = (Real)top;
-	for( size_t each = 0; each < m_cards.size(); each++ )
-	{
-		const BoardCard &card = m_cards[ each ];
-		if( each > 0 && card.team != m_cards[ each - 1 ].team )
-			y += 8.0f;
-		const IRegion2D box = onTouch( (Real)left, y, (Real)right, y + lineHeight - 2.0f );
-		const Int middle = ( box.lo.y + box.hi.y ) / 2;
-		UIStyle::menuRow( box, card.local ? UIStyle::ROW_LOCAL : UIStyle::ROW_PLAIN, FALSE );
-		TheDisplay->drawFillRect( box.lo.x + U( 4.0f ), box.lo.y + U( 4.0f ), max( 2, U( 4.0f ) ), max( 1, box.hi.y - box.lo.y - 2 * U( 4.0f ) ), card.color );
-		drawPortrait( card, onTouch( left + 12.0f, y + 3.0f, left + 12.0f + lineHeight - 8.0f, y + lineHeight - 5.0f ), TRUE );
-
-		const Int nameX = U( textLeft );
-		card.name->draw( nameX, middle - boardStringHeight( card.name ) / 2, card.local ? UIStyle::GOLD : UIStyle::INK, BOARD_SHADOW );
-		if( card.badge )
-		{
-			const Int badge = card.name->getFont()->height * 3 / 4;
-			const Int at = nameX + boardStringWidth( card.name ) + U( 6.0f );
-			TheDisplay->drawImage( card.badge, at, middle - badge / 2, at + badge, middle - badge / 2 + badge );
-		}
-		card.army->draw( U( textLeft + words * 0.36f ), middle - boardStringHeight( card.army ) / 2, UIStyle::MUTED, BOARD_SHADOW );
-		Int lineRight = box.hi.x - U( 8.0f );
-		if( card.disc )
-		{
-			boardDrawDisc( lineRight - U( 11.0f ), middle, U( 11.0f ), card.color, card.disc );
-			lineRight -= U( 30.0f );
-		}
-		const Int after = U( textLeft + words * 0.62f );
-		if( card.detail )
-			card.detail->draw( after, middle - boardStringHeight( card.detail ) / 2, UIStyle::MUTED, BOARD_SHADOW );
-		else if( card.percent >= 0 )
-		{
-			const Int figureRoom = boardStringWidth( m_lineFigure ) + U( 2.0f );
-			drawChannel( after, lineRight - figureRoom - U( 12.0f ), middle, max( 2, U( 6.0f ) ), card.percent, card.color );
-			card.figure->draw( lineRight - boardStringWidth( card.figure ), middle - boardStringHeight( card.figure ) / 2,
-				card.percent >= 100 ? UIStyle::MUTED : UIStyle::INK, BOARD_SHADOW );
-		}
-		y += (Real)lineHeight;
-	}
-}
-
-/** A phone's mission: the mission's picture, glass under the bar and the key row, the count's pips at the
-	* bar's right, the briefing on glass over the left three fifths, as many of its lines as fit. */
-void LoadScreenBoard::drawTouchMission( void )
-{
-	UIStyle::glass( onTouch( 0.0f, 0.0f, (Real)m_board.width, m_board.ruleY + 4.0f ), 168 );
-	UIStyle::glass( onTouch( 0.0f, m_board.keysTop - 4.0f, (Real)m_board.width, (Real)m_board.height ), 168 );
-	GameFont *capsFont = font( BOARD_CAPS, TRUE );
-	if( m_missionCount > 0 )
-	{
-		const Real pip = (Real)LOAD_PIP_WIDTH, gap = (Real)LOAD_PIP_GAP;
-		const Real pipsLeft = m_board.right - m_missionCount * pip - ( m_missionCount - 1 ) * gap;
-		for( Int each = 0; each < m_missionCount; each++ )
-		{
-			const IRegion2D box = onTouch( pipsLeft + each * ( pip + gap ), m_board.top + 11.0f, pipsLeft + each * ( pip + gap ) + pip, m_board.top + 23.0f );
-			const Int width = box.hi.x - box.lo.x;
-			const Int height = box.hi.y - box.lo.y;
-			if( each < m_missionNumber - 1 )
-				TheDisplay->drawFillRect( box.lo.x, box.lo.y, width, height, UIStyle::FRAME );
-			else if( each == m_missionNumber - 1 )
-				UIStyle::litLine( box.lo.x, box.lo.y, width, height, UIStyle::EDGE_LIT );
-			else
-				TheDisplay->drawOpenRect( box.lo.x, box.lo.y, width, height, 1.0f, UIStyle::withAlpha( UIStyle::FRAME, 200 ) );
-		}
-		if( !m_missionOf.isEmpty() )
-		{
-			const Int width = UIStyle::trackedWidth( m_missionOf, capsFont, UIStyle::MENU_LABEL_TRACKING );
-			UIStyle::drawTracked( m_missionOf, capsFont, U( (Real)m_board.right ) - width, U( m_board.top + 44.0f ) - capsFont->height / 2, UIStyle::MUTED,
-				UIStyle::MENU_LABEL_TRACKING );
-		}
-	}
-
-	if( m_briefing.empty() )
-		return;
-	const Real left = (Real)m_board.left, right = m_board.left + ( m_board.right - m_board.left ) * 0.6f;
-	const IRegion2D box = onTouch( left, (Real)m_board.contentTop, right, (Real)m_board.contentBottom );
-	UIStyle::glass( box, 168 );
-	TheDisplay->drawOpenRect( box.lo.x, box.lo.y, box.hi.x - box.lo.x, box.hi.y - box.lo.y, 1.0f, UIStyle::FRAME );
-	const Int textLeft = U( left + 24.0f );
-	UIStyle::drawTracked( m_briefingHead, capsFont, textLeft, U( m_board.contentTop + 22.0f ) - capsFont->height / 2, UIStyle::ACTIVE,
-		UIStyle::MENU_LABEL_TRACKING );
-	UIStyle::litLine( textLeft, U( m_board.contentTop + 34.0f ), U( right - 24.0f ) - textLeft, 1, UIStyle::FRAME );
-	Int y = U( m_board.contentTop + 42.0f );
-	for( size_t each = 0; each < m_briefing.size(); each++ )
-	{
-		DisplayString *words = m_briefing[ each ];
-		const Int height = boardStringHeight( words );
-		if( y + height > box.hi.y - U( 8.0f ) )
-			break;
-		words->draw( textLeft, y, UIStyle::INK, BOARD_SHADOW );
-		y += height + U( 8.0f );
-	}
-}
-
-/** A phone's map transfer: PLAYERS and STATUS over one column, a line a human with his colour, his state
-	* and his channel. */
-void LoadScreenBoard::drawTouchTransfer( void )
-{
-	GameFont *capsFont = font( BOARD_CAPS, TRUE );
-	const Real left = (Real)m_board.left, right = (Real)m_board.right, width = right - left;
-	const Real statusLeft = left + width * 0.36f, channelLeft = left + width * 0.64f;
-	const Real headTop = (Real)m_board.contentTop;
-	UIStyle::drawTracked( m_playersHead, capsFont, U( left ), U( headTop + 11.0f ) - capsFont->height / 2, UIStyle::ACTIVE, UIStyle::MENU_LABEL_TRACKING );
-	UIStyle::drawTracked( m_statusHead, capsFont, U( statusLeft ), U( headTop + 11.0f ) - capsFont->height / 2, UIStyle::ACTIVE, UIStyle::MENU_LABEL_TRACKING );
-	UIStyle::litLine( U( left ), U( headTop + 26.0f ), U( right ) - U( left ), 1, UIStyle::FRAME );
-
-	const Real rowsTop = headTop + 34.0f;
-	const Real room = m_board.keysTop - 32.0f - rowsTop;		// the file's line over the bar
-	const Int count = max( (Int)m_transfers.size(), 1 );
-	const Real pitch = (Real)max( 30, min( 56, REAL_TO_INT( room ) / count ) );		// eight humans fit at 30
-	const Int figureRoom = m_cardFigure ? boardStringWidth( m_cardFigure ) + U( 4.0f ) : 0;
-	for( size_t each = 0; each < m_transfers.size(); each++ )
-	{
-		const BoardTransfer &row = m_transfers[ each ];
-		const Real top = rowsTop + (Real)each * pitch;
-		const IRegion2D box = onTouch( left, top, right, top + pitch - 2.0f );
-		const Int middle = ( box.lo.y + box.hi.y ) / 2;
-		UIStyle::menuRow( box, row.local ? UIStyle::ROW_LOCAL : UIStyle::ROW_PLAIN, ( each % 2 ) == 1 );
-		TheDisplay->drawFillRect( box.lo.x + U( 6.0f ), box.lo.y + U( 8.0f ), max( 2, U( 4.0f ) ), max( 1, box.hi.y - box.lo.y - 2 * U( 8.0f ) ), row.color );
-		row.name->draw( box.lo.x + U( 22.0f ), middle - boardStringHeight( row.name ) / 2, row.local ? UIStyle::GOLD : UIStyle::INK, BOARD_SHADOW );
-		const Bool done = row.percent >= 100 || ( row.percent < 0 && row.slot != 0 );
-		row.state->draw( U( statusLeft ), middle - boardStringHeight( row.state ) / 2, done ? UIStyle::MUTED : UIStyle::INK, BOARD_SHADOW );
-		const Int rowRight = box.hi.x - U( 8.0f );
-		if( row.percent >= 0 )
-		{
-			drawChannel( U( channelLeft ), rowRight - figureRoom - U( 12.0f ), middle, max( 2, U( 10.0f ) ), row.percent, row.color );
-			row.figure->draw( rowRight - boardStringWidth( row.figure ), middle - boardStringHeight( row.figure ) / 2, UIStyle::INK, BOARD_SHADOW );
-		}
-		else if( done )
-			drawChannel( U( channelLeft ), rowRight - figureRoom - U( 12.0f ), middle, max( 2, U( 10.0f ) ), 100, row.color );
 	}
 }
 
@@ -2384,7 +2561,12 @@ SinglePlayerLoadScreen::~SinglePlayerLoadScreen( void )
 	
 	TheAudio->removeAudioEvent( m_ambientLoopHandle );
 	m_ambientLoopHandle = NULL;
-	
+
+}
+
+Bool SinglePlayerLoadScreen::isSettled( void ) const
+{
+	return m_board == NULL || m_board->settled();
 }
 
 void SinglePlayerLoadScreen::moveWindows( Int frame )
@@ -3129,6 +3311,34 @@ void ChallengeLoadScreen::activatePiecesMinSpec(const GeneralPersona *generalPla
 }
 
 
+/* The movie times the announcer's lines (activatePieces' FRAME_PORTRAITS_START, FRAME_VS_ANIM_START,
+	 FRAME_RIGHT_VOICE); without one each line waits for the last to end.  A line the audio never starts
+	 (sound off) ends at once, and none holds the screen past LINE_MOST_MS. */
+void ChallengeLoadScreen::announceChallengeGenerals( const GeneralPersona *generalPlayer, const GeneralPersona *generalOpponent )
+{
+	enum { LINE_MOST_MS = 6000, PASS_MS = 30 };
+	const AsciiString lines[] = { generalPlayer->getNameSound(), AsciiString( "Taunts_GCAnnouncer12" ),
+		generalOpponent ? generalOpponent->getNameSound() : AsciiString::TheEmptyString };
+	for ( Int each = 0; each < (Int)( sizeof( lines ) / sizeof( lines[ 0 ] ) ); ++each )
+	{
+		if ( lines[ each ].isEmpty() )
+			continue;
+		AudioEventRTS line( lines[ each ] );
+		const AudioHandle handle = TheAudio->addAudioEvent( &line );
+		const UnsignedInt begin = Clock_Milliseconds();
+		do
+		{
+			TheGameEngine->serviceWindowsOS();
+			TheAudio->update();
+			m_wndVideoManager->update();
+			TheWindowManager->update();
+			TheDisplay->draw();
+			sleepMilliseconds( PASS_MS );
+		} while ( TheAudio->isCurrentlyPlaying( handle ) && Clock_Milliseconds() - begin < LINE_MOST_MS );
+		DEBUG_LOG(("ChallengeLoadScreen - announced %s, %u ms\n", lines[ each ].str(), Clock_Milliseconds() - begin));
+	}
+}
+
 void ChallengeLoadScreen::init( GameInfo *game )
 {
 	const Campaign *campaign = TheCampaignManager->getCurrentCampaign();
@@ -3176,23 +3386,24 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	if ( TheGlobalData->m_skipCutscenes )
 		DEBUG_LOG(("ChallengeLoadScreen - Skip Cutscenes: no mission movie %s\n", TheCampaignManager->getCurrentMission()->m_movieLabel.str()));
 	m_videoStream = TheGlobalData->m_skipCutscenes ? NULL : TheVideoPlayer->open( TheCampaignManager->getCurrentMission()->m_movieLabel );
-	// as SinglePlayerLoadScreen::init does: a movie that does not open (none headless, or a missing file) has
-	// no stream, and the buffer below read its size through NULL
-	if ( m_videoStream == NULL )
-		return;
-
-	// Create the new buffer
-	m_videoBuffer = TheDisplay->createVideoBuffer();
-	if (m_videoBuffer == NULL || !m_videoBuffer->allocate(	m_videoStream->width(), m_videoStream->height() ))
+	// a headless run draws nothing and has no movie: the screen is not built at all
+	if ( TheGlobalData->m_headless )
 	{
-		delete m_videoBuffer;
-		m_videoBuffer = NULL;
-
 		if ( m_videoStream )
 			m_videoStream->close();
 		m_videoStream = NULL;
-
 		return;
+	}
+
+	// a movie that does not open (Skip Cutscenes, a missing file) has no stream, and the buffer below
+	// would read its size through NULL: the screen then stands still, its pieces and voices all there
+	m_videoBuffer = m_videoStream ? TheDisplay->createVideoBuffer() : NULL;
+	if (m_videoStream && (m_videoBuffer == NULL || !m_videoBuffer->allocate(	m_videoStream->width(), m_videoStream->height() )))
+	{
+		delete m_videoBuffer;
+		m_videoBuffer = NULL;
+		m_videoStream->close();
+		m_videoStream = NULL;
 	}
 
 	// init overlays
@@ -3272,7 +3483,13 @@ void ChallengeLoadScreen::init( GameInfo *game )
 	m_wndVideoManager = NEW WindowVideoManager;
 	m_wndVideoManager->init();
 
-	if(TheGameLODManager && TheGameLODManager->didMemPass())
+	if ( m_videoStream == NULL )
+	{
+		// no movie: the generals' faces and bios at once, then the announcer names them as the movie would
+		activatePiecesMinSpec( generalPlayer, generalOpponent );
+		announceChallengeGenerals( generalPlayer, generalOpponent );
+	}
+	else if(TheGameLODManager && TheGameLODManager->didMemPass())
 	{
 		Int progressUpdateCount = m_videoStream->frameCount() / FRAME_FUDGE_ADD;
 		Int shiftedPercent = -FRAME_FUDGE_ADD + 1;
@@ -3402,6 +3619,11 @@ ShellGameLoadScreen::~ShellGameLoadScreen( void )
 
 	m_progressBar = NULL;
 	delete m_board;
+}
+
+Bool ShellGameLoadScreen::isSettled( void ) const
+{
+	return m_board == NULL || m_board->settled();
 }
 
 void ShellGameLoadScreen::init( GameInfo *game )
@@ -3585,6 +3807,11 @@ MultiPlayerLoadScreen::~MultiPlayerLoadScreen( void )
 //	TheAudio->stopAudio( AudioAffect_Music );
 }
 
+Bool MultiPlayerLoadScreen::isSettled( void ) const
+{
+	return m_board == NULL || m_board->settled();
+}
+
 void MultiPlayerLoadScreen::init( GameInfo *game )
 {
 	// a skirmish has one machine loading and one bar; a LAN game gives every human his own
@@ -3679,6 +3906,11 @@ GameSpyLoadScreen::~GameSpyLoadScreen( void )
 	delete m_board;
 }
 
+Bool GameSpyLoadScreen::isSettled( void ) const
+{
+	return m_board == NULL || m_board->settled();
+}
+
 void GameSpyLoadScreen::init( GameInfo *game )
 {
 	// a co-op mission loads as the mission it is: its title, briefing and picture, both players in the
@@ -3713,6 +3945,7 @@ void GameSpyLoadScreen::init( GameInfo *game )
 		return;
 	}
 
+	OnlineAwaitGameStart();
 	m_board = NEW LoadScreenBoard;
 	m_loadScreen = m_board->create( game, "GUI:LoadModeOnline", TRUE );
 

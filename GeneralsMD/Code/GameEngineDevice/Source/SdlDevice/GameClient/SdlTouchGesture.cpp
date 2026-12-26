@@ -26,6 +26,8 @@
 //                                             engine has no native entry point for:
 //                                               - direct camera pan and zoom, applied per frame
 //                                               - the window-manager press a UI touch still is
+//   TouchControls (GameClient/TouchControls.cpp) the twin-thumb HUD: a press on one of its keys is
+//                                             the HUD's, and never a battlefield tap or a pan
 //   PlaceEventTranslator / SelectionXlat       building placement and box selection, untouched.
 //                                             Both are fed the same MSG_RAW_MOUSE_* a mouse feeds
 //                                             them, at the anchor the finger pressed, because both
@@ -54,6 +56,7 @@
 #include "GameClient/Keyboard.h"
 #include "GameClient/LookAtXlat.h"
 #include "GameClient/Shell.h"
+#include "GameClient/TouchControls.h"
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
 #include "SdlDevice/GameClient/SdlInput.h"
@@ -337,6 +340,8 @@ Bool cameraMotionBlocked()
 		return TRUE;
 	if (TheShell != NULL && TheShell->isShellActive())
 		return TRUE;    // the front end has its own camera behind the menus
+	if (TheTacticalView->isCameraInputLocked())
+		return TRUE;	// a script or a cinematic owns the camera
 	return cameraIsScriptOwned();
 }
 
@@ -410,7 +415,9 @@ void applyCameraZoom( float distDeltaPx, float focusPxX, float focusPxY )
 
 	Real height = TheTacticalView->getHeightAboveGround() - distDeltaPx * ZOOM_HEIGHT_PER_PIXEL;
 	const Real minHeight = TheTacticalView->getMinHeightAboveGround();
-	const Real maxHeight = TheTacticalView->getMaxHeightAboveGround();
+	// The pinch's own ceiling, scaled by the launcher's camera cap: it was the map's maximum, which is
+	// what this gesture reached before the launcher could move it (getTouchZoomOutLimit).
+	const Real maxHeight = TheTacticalView->getTouchZoomOutLimit();
 	if (height < minHeight)
 		height = minHeight;
 	if (maxHeight > 0.0f && height > maxHeight)
@@ -552,6 +559,55 @@ void fingerToGame( const SDL_Event &event, float &gx, float &gy )
 }
 
 //-------------------------------------------------------------------------------------------------
+/* Fingers the twin-thumb controls own.  A key is drawn over the map, so a press that lands on one is
+	the controls' and never becomes a battlefield tap, a pan or a window press -- whatever finger it is.
+	They are kept out of the gesture state machine entirely: a thumb on the stick must not stop the
+	other thumb's finger on the map from panning, and a thumb on the arc must not turn a pending map
+	press into a pinch. */
+enum { CONTROL_FINGERS_MOST = 10 };        ///< the controls' own MAX_GRABS: no key outlives its finger
+SDL_FingerID s_controlFingers[ CONTROL_FINGERS_MOST ];
+Int s_controlFingerCount = 0;
+
+Bool isControlFinger( SDL_FingerID id )
+{
+	for (Int i = 0; i < s_controlFingerCount; ++i)
+		if (s_controlFingers[ i ] == id)
+			return TRUE;
+	return FALSE;
+}
+
+void rememberControlFinger( SDL_FingerID id )
+{
+	if (isControlFinger( id ) || s_controlFingerCount >= CONTROL_FINGERS_MOST)
+		return;
+	s_controlFingers[ s_controlFingerCount++ ] = id;
+}
+
+void forgetControlFinger( SDL_FingerID id )
+{
+	for (Int i = 0; i < s_controlFingerCount; ++i)
+		if (s_controlFingers[ i ] == id)
+		{
+			s_controlFingers[ i ] = s_controlFingers[ --s_controlFingerCount ];
+			return;
+		}
+}
+
+/// a finger that landed on a control: TRUE when the controls took it
+Bool touchControlDown( const SDL_Event &event, float px, float py )
+{
+	// a finger that cannot be remembered would be handled twice: once here, once as a map finger
+	if (!TouchControls_enabled() || s_controlFingerCount >= CONTROL_FINGERS_MOST
+		|| !TouchControls_takesPress( (Int)px, (Int)py ))
+		return FALSE;
+	const Int64 id = (Int64)event.tfinger.fingerID;
+	if (!TouchControls_pointerDown( id, (Int)px, (Int)py ))
+		return FALSE;
+	rememberControlFinger( event.tfinger.fingerID );
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
 void handleTouchEvent( const SDL_Event &event )
 {
 	float px = 0.0f, py = 0.0f;
@@ -587,6 +643,9 @@ void handleTouchEvent( const SDL_Event &event )
 	{
 		case SDL_EVENT_FINGER_DOWN:
 		{
+			if (touchControlDown( event, px, py ))
+				break;
+
 			if (s_touch.phase == TouchState::IDLE || s_touch.phase == TouchState::MOMENTUM)
 			{
 				// A finger landing on a GUI window gets a REAL, immediate press instead of the PENDING
@@ -738,6 +797,11 @@ void handleTouchEvent( const SDL_Event &event )
 
 		case SDL_EVENT_FINGER_MOTION:
 		{
+			if (isControlFinger( event.tfinger.fingerID ))
+			{
+				TouchControls_pointerMove( (Int64)event.tfinger.fingerID, (Int)px, (Int)py );
+				break;
+			}
 			if (event.tfinger.fingerID == s_touch.finger1)
 			{
 				s_touch.lastX = px;
@@ -860,6 +924,16 @@ void handleTouchEvent( const SDL_Event &event )
 		case SDL_EVENT_FINGER_UP:
 		case SDL_EVENT_FINGER_CANCELED:
 		{
+			if (isControlFinger( event.tfinger.fingerID ))
+			{
+				const Int64 id = (Int64)event.tfinger.fingerID;
+				if (event.type == SDL_EVENT_FINGER_CANCELED)
+					TouchControls_pointerCancel( id );
+				else
+					TouchControls_pointerUp( id, (Int)px, (Int)py );
+				forgetControlFinger( event.tfinger.fingerID );
+				break;
+			}
 			if (event.tfinger.fingerID != s_touch.finger1 &&
 				!(s_touch.phase == TouchState::TWOFINGER && event.tfinger.fingerID == s_touch.finger2))
 				break;
@@ -1177,6 +1251,18 @@ Bool handleEvent( const SDL_Event &event )
 	return TRUE;
 }
 
+void reset( void )
+{
+	for (Int i = 0; i < s_controlFingerCount; ++i)
+		TouchControls_pointerCancel( (Int64)s_controlFingers[ i ] );
+	s_controlFingerCount = 0;
+	pushPointerGone();
+	SDL_zero( s_touch );
+	s_touch.phase = TouchState::IDLE;
+	s_lastPublishedX = -1.0f;
+	s_lastPublishedY = -1.0f;
+}
+
 void update( void )
 {
 	publishTouchDebug();
@@ -1236,7 +1322,7 @@ void update( void )
 
 Bool isFingerDown( void )
 {
-	return s_touch.phase != TouchState::IDLE && s_touch.phase != TouchState::MOMENTUM;
+	return s_controlFingerCount > 0 || (s_touch.phase != TouchState::IDLE && s_touch.phase != TouchState::MOMENTUM);
 }
 
 const char *phaseName( void )
@@ -1252,6 +1338,7 @@ namespace SdlTouch
 {
 
 Bool handleEvent( const SDL_Event & ) { return FALSE; }
+void reset( void ) { }
 void update( void ) { }
 Bool isFingerDown( void ) { return FALSE; }
 const char *phaseName( void ) { return "IDLE"; }

@@ -23,6 +23,8 @@ public final class GraphicsSettings {
     private static final String KEY_BACKEND = "backend";
     private static final String KEY_RESOLUTION = "resolution";
     private static final String KEY_RESULT_PREFIX = "result_";
+    private static final String KEY_CAMERA_ZOOM_OUT = "camera_zoom_out";
+    private static final String KEY_CAMERA_ZOOM_IN = "camera_zoom_in";
 
     private GraphicsSettings() {
     }
@@ -88,6 +90,30 @@ public final class GraphicsSettings {
     public static void setResolution(Context context, String resolution) {
         preferences(context).edit()
                 .putString(KEY_RESOLUTION, DisplayResolution.normalise(resolution))
+                .apply();
+    }
+
+    /** The zoom-out cap, as a percentage of the game's own furthest zoom ({@link CameraLimits}). */
+    public static int cameraZoomOut(Context context) {
+        return CameraLimits.normaliseZoomOut(
+                preferences(context).getInt(KEY_CAMERA_ZOOM_OUT, CameraLimits.DEFAULT));
+    }
+
+    public static void setCameraZoomOut(Context context, int percent) {
+        preferences(context).edit()
+                .putInt(KEY_CAMERA_ZOOM_OUT, CameraLimits.normaliseZoomOut(percent))
+                .apply();
+    }
+
+    /** The zoom-in cap, as a percentage of the game's own closest zoom ({@link CameraLimits}). */
+    public static int cameraZoomIn(Context context) {
+        return CameraLimits.normaliseZoomIn(
+                preferences(context).getInt(KEY_CAMERA_ZOOM_IN, CameraLimits.DEFAULT));
+    }
+
+    public static void setCameraZoomIn(Context context, int percent) {
+        preferences(context).edit()
+                .putInt(KEY_CAMERA_ZOOM_IN, CameraLimits.normaliseZoomIn(percent))
                 .apply();
     }
 

@@ -37,6 +37,7 @@
 #include "Common/GameState.h"
 #include "Common/Player.h"
 #include "Common/Radar.h"
+#include "GameLogic/AIPlayer.h"
 #include "Common/ThingFactory.h"
 #include "Common/ThingTemplate.h"
 #include "Common/Upgrade.h"
@@ -108,8 +109,7 @@ ProductionUpdateModuleData::ProductionUpdateModuleData( void )
 	m_doorClosingTime.setRaw( 0 );
 	m_constructionCompleteDuration.setRaw( 0 );
 	m_quantityModifiers.clear();
-	// nine, matching the queue strip; objects that must build one at a time still say MaxQueueEntries = 1 in INI
-	m_maxQueueEntries = 9;
+	m_maxQueueEntries = DEFAULT_MAX_QUEUE_ENTRIES;
 	m_disabledTypesToProcess = MAKE_DISABLED_MASK(DISABLED_HELD);
 }
 
@@ -232,12 +232,23 @@ ProductionUpdate::~ProductionUpdate( void )
 
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
+UnsignedInt ProductionUpdate::getMaxQueueEntries( void ) const
+{
+	const UnsignedInt fromData = getProductionUpdateModuleData()->m_maxQueueEntries;
+	const Player *owner = getObject()->getControllingPlayer();
+	if( owner && owner->getPlayerType() == PLAYER_COMPUTER )
+		return min( fromData, (UnsignedInt)COMPUTER_MAX_QUEUE_ENTRIES );
+	return fromData;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
 CanMakeType ProductionUpdate::canQueueUpgrade( const UpgradeTemplate *upgrade ) const
 {
 	if( !canResearchWithStatus( getObject()->getStatusBits() ) )
 		return CANMAKE_FACTORY_IS_DISABLED;
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 		return CANMAKE_QUEUE_FULL;
 
 	return CANMAKE_OK;
@@ -260,7 +271,7 @@ CanMakeType ProductionUpdate::canQueueCreateUnit( const ThingTemplate *unitType 
 		}
 	}
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 		return CANMAKE_QUEUE_FULL;
 
 	return CANMAKE_OK;
@@ -309,7 +320,7 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
       (player->hasUpgradeComplete( upgrade ) || player->hasUpgradeInProduction( upgrade )) ) 
 		return FALSE;
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 	{
 		DEBUG_CRASH(("Production Queue is full... how did we get here?"));
 		return FALSE;
@@ -334,8 +345,7 @@ Bool ProductionUpdate::queueUpgrade( const UpgradeTemplate *upgrade )
 
 	// add this upgrade as in progress in the player
 	player->addUpgrade( upgrade, UPGRADE_STATUS_IN_PRODUCTION );
-
-	
+	AIActions_noteUpgrade( getObject() );
 
 	return TRUE;  // queued
 
@@ -433,9 +443,8 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 	// if we can't create the unit do nothing
 	if( TheBuildAssistant->canMakeUnit( getObject(), unitType ) != CANMAKE_OK )
 		return FALSE;
-	// the factory makes its own side's unit: asked by the AI for an AmericaVehicleChinook, a Turkiye
-	// Supply Center makes a TurkiyeVehicleChinook, and an American one never a Turkish reskin.  A
-	// special power's construction (canMakeUnit's first OK) has no build button to read.
+	// the factory makes its own side's unit, the one its own build button names, never another
+	// side's reskin of it.  A special power's construction (canMakeUnit's first OK) has no build button to read.
 	const ThingTemplate *buttonType = TheBuildAssistant->findBuildButtonTemplate( getObject(), unitType );
 	if( buttonType != NULL )
 		unitType = buttonType;
@@ -466,7 +475,7 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 		}
 	}
 
-	if (m_productionCount >= getProductionUpdateModuleData()->m_maxQueueEntries)
+	if (m_productionCount >= getMaxQueueEntries())
 	{
 		DEBUG_CRASH(("Production Queue is full... how did we get here?"));
 		return FALSE;
@@ -493,6 +502,7 @@ Bool ProductionUpdate::queueCreateUnit( const ThingTemplate *unitType, Productio
 
 	// tie to the end of the production queue
 	addToProductionQueue( production );
+	AIActions_noteUnitProduction( getObject() );
 
 	return TRUE;  // unit queued
 
@@ -1462,20 +1472,7 @@ void ProductionUpdate::setHoldDoorOpen(ExitDoorType exitDoor, Bool holdIt)
 	if( obj == NULL )
 		return NULL;
 
-	BehaviorModule **bmi;
-	ProductionUpdateInterface *pui = NULL;
-	for( bmi = obj->getBehaviorModules(); *bmi; ++bmi )
-	{
-
-		pui = (*bmi)->getProductionUpdateInterface();
-		if( pui )
-			return pui;
-
-	}  // end for, bmi
-
-	// interface not found
-	return NULL;
-
+	return obj->getProductionUpdateInterface();
 
 }  // end getProductionUpdateInterfaceFromObject
 

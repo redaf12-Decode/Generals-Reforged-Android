@@ -38,6 +38,14 @@ enum { TOUCH_POINTER_MOUSE = -1 };	///< the pointer id the mouse (and the finger
 Bool TouchControls_pointerDown( Int64 id, Int x, Int y );
 void TouchControls_pointerMove( Int64 id, Int x, Int y );
 void TouchControls_pointerUp( Int64 id, Int x, Int y );
+/// The finger went away without a lift (a call, the notification shade, palm rejection): its grab is
+/// dropped and its key does nothing
+void TouchControls_pointerCancel( Int64 id );
+
+/// Whether a press at x, y would land on a control or an open fan.  The gesture layer asks before it
+/// reads a first finger as the map's, so a key works under one thumb and does not need a second finger
+/// already down to be seen at all
+Bool TouchControls_takesPress( Int x, Int y );
 
 /// Whether the controls are switched on for this run (Android, or -touch); drawn only in a match
 Bool TouchControls_enabled( void );

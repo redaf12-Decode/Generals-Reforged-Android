@@ -51,6 +51,7 @@
 
 #include "W3DDevice/GameClient/HeightMap.h"
 #include "Platform/RenderLighting.h"
+#include "Platform/RenderFowDiagnostics.h"
 #include "Lib/Clock.h"
 
 #ifndef USE_FLAT_HEIGHT_MAP // Flat height map uses flattened textures. jba. [3/20/2003]
@@ -70,6 +71,7 @@
 #include "Common/PerfTimer.h"
 
 #include "GameClient/InGameUI.h"
+#include "GameClient/Snow.h"
 #include "GameClient/TerrainVisual.h"
 #include "GameClient/View.h"
 #include "GameClient/Water.h"
@@ -103,6 +105,7 @@
 #include "W3DDevice/GameClient/W3DCustomScene.h"
 #include "GameLogic/DayNightCycle.h"
 
+#include "Common/JobSystem.h"
 #include "Common/PerfTimer.h"
 #include "Common/UnitTimings.h" //Contains the DO_UNIT_TIMINGS define jba.		 
 
@@ -1001,7 +1004,9 @@ m_sunHeightsMap(NULL),
 m_sunHeightsVersion(0),
 m_reliefAtlas(NULL),
 m_reliefBuilt(FALSE),
-m_ledgesVersion(-1)
+m_ledgesVersion(-1),
+m_snowMap(NULL),
+m_snowLies(FALSE)
 {
 	for (Int b = 0; b < EXTRA_BLEND_BATCHES; b++) {
 		m_extraBlendVB[b] = NULL;
@@ -1403,6 +1408,95 @@ Bool HeightMapRenderObjClass::prepareRelief(void)
 	return m_reliefBuilt;
 }
 
+//=============================================================================
+// HeightMapRenderObjClass::prepareSnow
+//=============================================================================
+/** The Snow Cover option, which rides on the sun per pixel as Ground Relief does: the drifts made once
+a map, the snow that fell since the last frame, and the patches of track that changed sent up.  Off
+under Classic Graphics.  A map nobody painted snow on asks once and pays nothing after. */
+//=============================================================================
+Bool HeightMapRenderObjClass::prepareSnow(void)
+{
+	const UnsignedInt STEP_MS = 2000;					// the wind fills a track in three minutes, the 90 steps its floor is seen for
+	const UnsignedInt SNOWING_STEP_MS = 1000;	// and falling snow in half that
+	const Int FALL_PATCHES = 24;							// a frame
+	const Int SENT_PATCHES = 64;
+
+	if (m_map == NULL || !TheGlobalData->m_snowCover || TheGlobalData->m_classicGraphics) {
+		return FALSE;
+	}
+	// initHeightData clears the key; a new device that dropped the textures makes them again
+	if (m_snowMap != m_map || (m_snowLies && !Direct3D11_Holds_Terrain_Snow())) {
+		const Int start = (Int)Clock_Milliseconds_Coarse();
+		if (m_snowMap != m_map)
+			m_snowTracks.reset(m_map->getXExtent(), m_map->getYExtent());
+		std::vector<UnsignedByte> drifts;
+		Int width = 0, height = 0;
+		m_snowLies = m_map->buildTerrainSnow(drifts, width, height)
+			&& Direct3D11_Set_Terrain_Snow_Maps(drifts.data(), (unsigned)width, (unsigned)height,
+				m_snowTracks.texels(), (unsigned)m_snowTracks.width(), (unsigned)m_snowTracks.height());
+		if (!m_snowLies)
+			m_snowTracks.clear();
+		m_snowMap = m_map;
+		DEBUG_LOG(("TERRAIN SNOW: %dx%d drifts, %dx%d tracks, %s in %d ms\n", width, height, m_snowTracks.width(),
+			m_snowTracks.height(), m_snowLies ? "made" : "none", (Int)Clock_Milliseconds_Coarse() - start));
+	}
+	if (!m_snowLies) {
+		return FALSE;
+	}
+	const Bool snowing = TheSnowManager != NULL && TheSnowManager->isVisible()
+		&& TheSnowManager->getWeatherKind() == WEATHER_KIND_SNOW;
+	pressWaitingSnow();
+	m_snowTracks.fall(WW3D::Get_Sync_Time(), snowing ? SNOWING_STEP_MS : STEP_MS, FALL_PATCHES);
+	const TerrainSnow::Tracks &tracks = m_snowTracks;
+	m_snowTracks.send([&tracks](int x, int y, int width, int height) {
+		Direct3D11_Update_Terrain_Tracks(tracks.texels() + (size_t)y * tracks.width() + x, (unsigned)tracks.width(),
+			(unsigned)x, (unsigned)y, (unsigned)width, (unsigned)height);
+	}, SENT_PATCHES);
+	return TRUE;
+}
+
+//=============================================================================
+// HeightMapRenderObjClass::snowLies
+//=============================================================================
+Bool HeightMapRenderObjClass::snowLies(void) const
+{
+	return m_snowLies && m_snowMap == m_map && TheGlobalData->m_snowCover;
+}
+
+//=============================================================================
+// HeightMapRenderObjClass::pressSnow
+//=============================================================================
+void HeightMapRenderObjClass::pressSnow(const Vector3 &from, const Vector3 &to, Real halfWidth, Real weight)
+{
+	const size_t MOST_WAITING = 8192;	// while the ground is not drawn nothing else empties the list
+	if (!snowLies()) {
+		return;
+	}
+	const Real cells = 1.0f / MAP_XY_FACTOR;
+	const Real border = (Real)m_map->getBorderSizeInline();
+	m_snowPresses.push_back({ from.X * cells + border, from.Y * cells + border, to.X * cells + border,
+		to.Y * cells + border, halfWidth * cells, weight });
+	if (m_snowPresses.size() >= MOST_WAITING) {
+		pressWaitingSnow();
+	}
+}
+
+//=============================================================================
+// HeightMapRenderObjClass::pressWaitingSnow
+//=============================================================================
+void HeightMapRenderObjClass::pressWaitingSnow(void)
+{
+	if (m_snowPresses.empty()) {
+		return;
+	}
+	JobSystem::parallel_for(m_snowTracks.bands(), 1, [](Int band, void *context) {
+		HeightMapRenderObjClass &ground = *static_cast<HeightMapRenderObjClass *>(context);
+		ground.m_snowTracks.pressBand(ground.m_snowPresses.data(), ground.m_snowPresses.size(), band, WW3D::Get_Sync_Time());
+	}, this);
+	m_snowTracks.joinBands();
+	m_snowPresses.clear();
+}
 
 //=============================================================================
 // HeightMapRenderObjClass::adjustTerrainLOD
@@ -1554,7 +1648,15 @@ Also allocates all rendering resources such as vertex buffers, index buffers,
 shaders, and materials.*/
 //=============================================================================
 Int HeightMapRenderObjClass::initHeightData(Int x, Int y, WorldHeightMap *pMap, RefRenderObjListIterator *pLightsIterator, Bool updateExtraPassTiles)
-{	
+{
+	// another map, which may lie at the last one's address; a device reset comes back with the same one
+	// and keeps its tracks
+	if (pMap != m_map) {
+		m_snowMap = NULL;
+		m_snowLies = FALSE;
+		m_snowTracks.clear();
+		m_snowPresses.clear();
+	}
 	BaseHeightMapRenderObjClass::initHeightData(x, y, pMap, pLightsIterator, updateExtraPassTiles);
 	Int i,j;
 //	Int	vertsPerRow=x*2-2;
@@ -1908,8 +2010,12 @@ or already waiting, takes over. */
 void HeightMapRenderObjClass::spreadLightingChanged( void )
 {
 	const Bool wholeWanted = m_needFullUpdate;
+	const Bool skirtSceneryWasStale = m_skirtSceneryStale;
 	BaseHeightMapRenderObjClass::staticLightingChanged();
 	m_needFullUpdate = wholeWanted;
+	// Avoid rebuilding all off-map skirt trees on every coarse day/night or apocalypse tint step (#342).
+	if( !wholeWanted )
+		m_skirtSceneryStale = skirtSceneryWasStale;
 	if (wholeWanted)
 		return;
 	// a spread already under way goes on from its row and wraps, so steps closer than eight frames
@@ -2355,6 +2461,9 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 	const Bool sunPerPixel = prepareSunPerPixel();
 	// The Ground Relief option, on the screen's ground only: the mirror's is blurred by the water.
 	const Bool relief = sunPerPixel && !ShaderClass::Is_Backface_Culling_Inverted() && prepareRelief();
+	// The Snow Cover option's snow, in the mirror too: it changes the ground's colour, and a white bank
+	// over a brown one shows through any blur.  A second call in a frame finds no snow fallen since.
+	const Bool snow = sunPerPixel && prepareSnow();
 	// A frame whose wish no longer matches the tiles' shape asks for the whole rebuild that remakes
 	// them, and draws them as they are: the draw's counts follow the tiles, not the wish.
 	if (m_map != NULL && subdivideWanted() != m_subdivided)
@@ -2492,6 +2601,8 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		Direct3D11_Set_Terrain_Relight(true);
 	if (relief)
 		Direct3D11_Set_Terrain_Relief(true);
+	if (snow)
+		Direct3D11_Set_Terrain_Snow(true);
 	for (pass=0; pass<devicePasses && drawGround; pass++) {	//Classic water leaves the ground out, see the shorelines below
 #ifdef TIMING_TESTS
 #endif
@@ -2551,6 +2662,8 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		Direct3D11_Set_Terrain_Relight(false);
 	if (relief)
 		Direct3D11_Set_Terrain_Relief(false);
+	if (snow)
+		Direct3D11_Set_Terrain_Snow(false);
 
 	if (!doMultiPassWireFrame)
 	{
@@ -2580,11 +2693,15 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 					Direct3D11_Set_Terrain_Relight(true);
 				if (relief)
 					Direct3D11_Set_Terrain_Relief(true);
+				if (snow)
+					Direct3D11_Set_Terrain_Snow(true);
 				renderExtraBlendTiles();
 				if (sunPerPixel)
 					Direct3D11_Set_Terrain_Relight(false);
 				if (relief)
 					Direct3D11_Set_Terrain_Relief(false);
+				if (snow)
+					Direct3D11_Set_Terrain_Snow(false);
 			}
 		}
 
@@ -2613,13 +2730,18 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 				RefRenderObjListIterator pDynamicLightsIterator(pMyScene->getDynamicLights());
 				// The roads lie on the ground and were lit without the sun with it (updateSegLighting).
 				// The bridges below are not: models with their own normals, over ground they do not
-				// lie on, so they keep the sun in their vertices.
+				// lie on, so they keep the sun in their vertices.  A track through the snow crosses the
+				// road over it, where the road's own strip would else lie on top of the furrows.
 				if (sunPerPixel)
 					Direct3D11_Set_Terrain_Relight(true);
+				if (snow)
+					Direct3D11_Set_Terrain_Snow(true, true);
 				m_roadBuffer->drawRoads(&rinfo.Camera, doCloud?m_stageTwoTexture:NULL, TheGlobalData->m_useLightMap?m_stageThreeTexture:NULL,
 					m_disableTextures,xCoordMin-m_map->getBorderSizeInline(), xCoordMax-m_map->getBorderSizeInline(), yCoordMin-m_map->getBorderSizeInline(), yCoordMax-m_map->getBorderSizeInline(), &pDynamicLightsIterator);
 				if (sunPerPixel)
 					Direct3D11_Set_Terrain_Relight(false);
+				if (snow)
+					Direct3D11_Set_Terrain_Snow(false);
 			}
 		}
 	#endif
@@ -2665,6 +2787,11 @@ void HeightMapRenderObjClass::Render(RenderInfoClass & rinfo)
 		if (shroudPass)
 		{
 			rinfo.Peek_Additional_Pass(0)->Install_Materials();
+			RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+			++fow.Requested;
+			if (fow.Requested == 1) {
+				fprintf(stderr, "[GX-FOW] draw requested passes=%d\n", rinfo.Additional_Pass_Count());
+			}
 			// The shroud installs its own culling state. Keep it on the same faces as the base.
 			if (modernFullMirror)
 			{

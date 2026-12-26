@@ -44,12 +44,14 @@
 // USER INCLUDES //////////////////////////////////////////////////////////////
 #include "Lib/BaseType.h"
 #include "Common/GlobalData.h"
+#include "Common/JobSystem.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/ThingTemplate.h"
 #include "GameLogic/Object.h"
 #include "GameLogic/GameLogic.h"
+#include "GameClient/CaptureLook.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
@@ -65,6 +67,7 @@
 #include "W3DDevice/GameClient/W3DDynamicLight.h"
 #include "W3DDevice/GameClient/W3DParticleSys.h"
 #include "W3DDevice/GameClient/FireLights.h"
+#include "W3DDevice/GameClient/FoliagePlacement.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
 #include "W3DDevice/GameClient/W3DGranny.h"
 #include "W3DDevice/GameClient/W3DShadow.h"
@@ -88,8 +91,10 @@
 #include "WW3D2/shdlib.h"
 #include "WW3D2/dx11runtime.h"
 #include "WW3D2/ffshader.h"
+#include "WW3D2/captureshader.h"
 #include "Platform/RenderTypes.h"
 #include "W3DDevice/GameClient/Module/W3DModelDraw.h"
+#include "W3DDevice/GameClient/Module/W3DLaserDraw.h"
 
 #include <algorithm>
 #include <map>
@@ -124,6 +129,7 @@
 extern void DoTrees(RenderInfoClass & rinfo, Bool grass);
 extern void DoGrass(RenderInfoClass & rinfo);
 extern void DoShadows(RenderInfoClass & rinfo, Bool stencilPass);
+extern void DoDecalsOverFog(void);
 extern void DoParticles(RenderInfoClass & rinfo);
 
 // The Direct3D 11 cloak goes by the stealthed state, not by the opacity, which a friendly stealth
@@ -403,36 +409,24 @@ void RTS3DScene::flagOccludedObjects(CameraClass * camera)
 }
 
 //=============================================================================
-/** One object of castRay's walk: a quick ray-sphere test (Graphics Gems I, p388), then the geometry.
-	* A hit shortens the ray to end on it, so a later object has to be nearer to count. */
-static Bool castRayAgainst(RenderObjClass *robj, RayCollisionTestClass &tempRayTest, RayCollisionTestClass &raytest)
+/** An object whose bounding sphere the ray meets, and how far along the ray the sphere begins. */
+struct RayCandidate
 {
-	const SphereClass *sphere = &robj->Get_Bounding_Sphere();
-	Vector3 sphere_vector(sphere->Center - tempRayTest.Ray.Get_P0());
-	Real Alpha = Vector3::Dot_Product(sphere_vector, tempRayTest.Ray.Get_Dir());
-	Real Beta = sphere->Radius * sphere->Radius - (Vector3::Dot_Product(sphere_vector, sphere_vector) - Alpha * Alpha);
-	if (Beta < 0.0f || !robj->Cast_Ray(tempRayTest))
-		return FALSE;
-
-	raytest.CollidedRenderObj = robj;
-	Vector3 newEndPoint;
-	tempRayTest.Ray.Compute_Point(tempRayTest.Result->Fraction,&newEndPoint);
-	tempRayTest.Ray.Set(raytest.Ray.Get_P0(),newEndPoint);
-	//intersection point is at the end of shortened ray, so adjust fraction to 1.0
-	tempRayTest.Result->Fraction=1.0f;
-	return TRUE;
-}
+	Real entry;
+	RenderObjClass *robj;
+};
 
 //=============================================================================
 // RTS3DScene::castRay
 //=============================================================================
-/** Does a ray intersection test against objects in our scene.
-	By default, it only tests objects determined to be visible to the user.
-	Setting testAll forces it to test all objects in the scene.
+/** Does a ray intersection test against the objects the last Visibility_Check left visible.
 	CollisionType is used as a mask to ignore certain types of objects.
+	The objects the ray may meet are tried nearest first and each hit shortens the ray to end on it,
+	so the walk stops at the first sphere that begins past the hit.  In the scene's own order a crowd
+	under the pointer had every triangle of some dozens of units tested, a millisecond a picture.
  */
 //=============================================================================
-Bool RTS3DScene::castRay(RayCollisionTestClass & raytest, Bool testAll, Int collisionType)
+Bool RTS3DScene::castRay(RayCollisionTestClass & raytest, Int collisionType)
 {
 // this shouldn't be necessary here, and would be an undesirable performance hit.
 // if you ever add or modify code here, it MIGHT become necessary... so do so with caution. (srj)
@@ -449,27 +443,36 @@ Bool RTS3DScene::castRay(RayCollisionTestClass & raytest, Bool testAll, Int coll
 	//check if a mesh is translucent before colliding with it. Skips headlights, etc.
 	tempRayTest.CheckTranslucent = true;
 
-	if (testAll)
+	static std::vector<RayCandidate> candidates;	// kept for its storage, picks are the main thread's alone
+	candidates.clear();
+	for (RenderObjClass *robj : m_visibleObjects)
 	{
-		RefRenderObjListIterator it(&RenderList);
-		for (it.First(); !it.Is_Done(); it.Next())
-		{
-			RenderObjClass *robj = it.Peek_Obj();
-			if ((robj->Get_Collision_Type() & collisionType) && castRayAgainst(robj, tempRayTest, raytest))
-				hit = TRUE;
-		}
+		if (robj == NULL || !(robj->Get_Collision_Type() & collisionType) || !robj->Is_Really_Visible())
+			continue;
+		// the quick ray-sphere test of Graphics Gems I, p388
+		const SphereClass &sphere = robj->Get_Bounding_Sphere();
+		const Vector3 toCenter(sphere.Center - raytest.Ray.Get_P0());
+		const Real alongRay = Vector3::Dot_Product(toCenter, raytest.Ray.Get_Dir());
+		const Real halfChordSquared = sphere.Radius * sphere.Radius - (Vector3::Dot_Product(toCenter, toCenter) - alongRay * alongRay);
+		if (halfChordSquared >= 0.0f)
+			candidates.push_back({ alongRay - WWMath::Sqrt(halfChordSquared), robj });
 	}
-	else
+	std::stable_sort(candidates.begin(), candidates.end(),
+		[](const RayCandidate &left, const RayCandidate &right) { return left.entry < right.entry; });
+
+	for (const RayCandidate &candidate : candidates)
 	{
-		// The visible ones only (m_visibleObjects, see Add_Render_Object): about 145 of 900 render
-		// objects late in a 4-player match.  The mouse-over pick runs once a client frame, undrawn
-		// frames included, and the walk past the other 750 was two thirds of its time.
-		for (size_t i = 0; i < m_visibleObjects.size(); ++i)
-		{
-			RenderObjClass *robj = m_visibleObjects[i];
-			if (robj && (robj->Get_Collision_Type() & collisionType) && robj->Is_Really_Visible() && castRayAgainst(robj, tempRayTest, raytest))
-				hit = TRUE;
-		}
+		if (candidate.entry > tempRayTest.Ray.Get_Length())
+			break;
+		if (!candidate.robj->Cast_Ray(tempRayTest))
+			continue;
+		hit = TRUE;
+		raytest.CollidedRenderObj = candidate.robj;
+		Vector3 newEndPoint;
+		tempRayTest.Ray.Compute_Point(result.Fraction,&newEndPoint);
+		tempRayTest.Ray.Set(raytest.Ray.Get_P0(),newEndPoint);
+		//intersection point is at the end of shortened ray, so adjust fraction to 1.0
+		result.Fraction=1.0f;
 	}
 
 	//Store results of ray intersection test including a clipped ray that ends on object.
@@ -612,12 +615,17 @@ static Int wholeLODFloor(HLodClass *hlod, Int count)
 	// ponytail: keyed by name, so a prototype reloaded under its name with other art keeps the old
 	// floor; no path does that within a run today
 	static std::map<std::string, Int, std::less<> > floors;
+	if (hlod->Get_LOD_Floor() != HLodClass::LOD_FLOOR_UNMEASURED)
+		return hlod->Get_LOD_Floor();
 	const char *name = hlod->Get_Name();
 	if (name == NULL || name[0] == 0)
 		return 0;
 	std::map<std::string, Int, std::less<> >::const_iterator found = floors.find(name);
 	if (found != floors.end())
+	{
+		hlod->Set_LOD_Floor(found->second);
 		return found->second;
+	}
 	std::vector<float> surfaces(count);
 	for (Int lod = 0; lod < count; ++lod)
 		surfaces[lod] = lodSurface(hlod, lod);
@@ -645,6 +653,70 @@ static void keepLODWhole(RenderObjClass *robj)
 	const Int lod = hlod->Get_LOD_With_Required_Bone(std::max(drawn, lowest));
 	if (lod != drawn)
 		hlod->Set_LOD_Level(lod);
+}
+
+/// keepLODWhole would leave it as it is; reads the model alone, and one not measured yet is a no
+static Bool holdsWholeLOD(HLodClass *hlod)
+{
+	const Int count = hlod->Get_LOD_Count();
+	if (count < 2)
+		return TRUE;
+	const Int lowest = TheGlobalData->m_fullDetailAtDistance ? count - 1 : hlod->Get_LOD_Floor();
+	const Int drawn = hlod->Get_LOD_Level();
+	return lowest != HLodClass::LOD_FLOOR_UNMEASURED
+		&& hlod->Get_LOD_With_Required_Bone(std::max(drawn, lowest)) == drawn;
+}
+
+struct OffScreenWalk
+{
+	const CameraClass *							camera;
+	std::vector<RenderObjClass *>		objects;		///< the scene's, in list order
+	std::vector<UnsignedByte>				offScreen;	///< written by the job: hidden or outside the view, and marked so
+};
+
+static OffScreenWalk s_offScreenWalk;	///< kept so the walk does not allocate
+
+/// models a pool thread claims at once; each is a few tests and the wait for it to arrive
+static const Int MODELS_PER_CLAIM = 64;
+
+/** One model's share of Visibility_Check that comes to nothing but a flag on the model itself.  Reads
+  * the model, writes its own bits: no allocation, nothing another job touches. */
+static void markOffScreen(Int index, void *context)
+{
+	OffScreenWalk *walk = (OffScreenWalk *)context;
+	RenderObjClass *robj = walk->objects[index];
+	const Bool offScreen = robj->Class_ID() == RenderObjClass::CLASSID_HLOD && !robj->Is_Force_Visible()
+		&& (robj->Is_Hidden() || walk->camera->Cull_Sphere(robj->Get_Bounding_Sphere()))
+		&& holdsWholeLOD((HLodClass *)robj);
+	if (offScreen)
+		robj->Set_Visible(false);
+	walk->offScreen[index] = offScreen;
+}
+
+/** The scene's objects a pass may see, in list order.  Most of a big map's are off the screen, and the
+  * wait for eleven thousand objects scattered over the heap was the whole cost of the walk, so the job
+  * pool settles those first.  One culled by its pose is left to the walk, which poses it. */
+static const std::vector<RenderObjClass *> &gatherOnScreen(RefRenderObjListClass &renderList, const CameraClass &camera)
+{
+	OffScreenWalk &walk = s_offScreenWalk;
+	walk.camera = &camera;
+	walk.objects.clear();
+	RefRenderObjListIterator it(&renderList);
+	for (it.First(); !it.Is_Done(); it.Next())
+		walk.objects.push_back(it.Peek_Obj());
+	walk.offScreen.resize(walk.objects.size());
+
+	camera.Get_Frustum();	// brought up to date here: it is built on the first ask
+	JobSystem::parallel_for((Int)walk.objects.size(), MODELS_PER_CLAIM, markOffScreen, &walk);
+
+	size_t kept = 0;
+	for (size_t i = 0; i < walk.objects.size(); ++i)
+	{
+		if (!walk.offScreen[i] || W3DModelDraw::isCulledByPose(walk.objects[i]))
+			walk.objects[kept++] = walk.objects[i];
+	}
+	walk.objects.resize(kept);
+	return walk.objects;
 }
 
 static void chooseLODByScreenSize(RenderObjClass *robj, CameraClass &camera)
@@ -724,6 +796,7 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 	{	//we are rendering reflections
 		///@todo: Have better flag to detect reflection pass
 		const Bool modernFullMirror = TheWaterRenderObj && TheWaterRenderObj->isModernFullMirror();
+		const Bool classicMirror = TheWaterRenderObj && TheWaterRenderObj->isClassicMirror();
 
 		// Loop over all top-level RenderObjects in this scene. If the bounding sphere is not in front
 		// of all the frustum planes, it is invisible.
@@ -762,7 +835,23 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 					// An enemy going into its cloak is out of the water at once: the mirror draws no glass.
 					Bool hidden = robj->Is_Hidden() || draw->isDrawableEffectivelyHidden() || draw->getFullyObscuredByShroud()
 						|| draw->getStealthLook() == STEALTHLOOK_INVISIBLE;
-					robj->Set_Visible(!hidden && (modernFullMirror || draw->getDrawsInMirror()) && (!camera->Cull_Sphere(robj->Get_Bounding_Sphere()) || posedPartsInView(robj, camera)));
+					// A building standing in the sea goes in too, unasked: the carrier in the second USA
+					// mission carries no reflection flag and its Raptors do, so the parked jets showed
+					// dark in the water with no hull's reflection in front of them.
+					// The water and the ground come from the render's own copies, never logic's, since the
+					// tick may be running beside this pass.  A water area runs on under its beach, so the
+					// ground has to be under the surface too, or every hotel on the front goes in.
+					const Bool standsInSea = classicMirror && draw->isKindOf(KINDOF_STRUCTURE);
+					const Bool wanted = !hidden && (modernFullMirror || draw->getDrawsInMirror() || standsInSea);
+					Bool visible = wanted && (!camera->Cull_Sphere(robj->Get_Bounding_Sphere()) || posedPartsInView(robj, camera));
+					if (visible && standsInSea && !draw->getDrawsInMirror())
+					{
+						const Vector3 position = robj->Get_Position();
+						const Real waterLevel = TheWaterRenderObj->getDrawnWaterLevel(position.X, position.Y);
+						visible = waterLevel != INVALID_WATER_HEIGHT && TheTerrainRenderObject
+							&& TheTerrainRenderObject->getDrawHeight(position.X, position.Y) < waterLevel;
+					}
+					robj->Set_Visible(visible);
 				}
 			}
 			else
@@ -787,10 +876,10 @@ void RTS3DScene::Visibility_Check(CameraClass * camera)
 
 		// Loop over all top-level RenderObjects in this scene. If the bounding sphere is not in front
 		// of all the frustum planes, it is invisible.
-		for (it.First(); !it.Is_Done(); it.Next()) {
+		const std::vector<RenderObjClass *> &onScreen = gatherOnScreen(RenderList, *camera);
+		for (size_t i = 0; i < onScreen.size(); ++i) {
 
-			robj = it.Peek_Obj();
-			prefetchAhead(it);
+			robj = onScreen[i];
 			keepLODWhole(robj);
 
 			if (robj->Is_Force_Visible()) {
@@ -952,6 +1041,17 @@ static unsigned chooseDrawEffect( const Drawable *draw, Bool translucentPass, fl
 		return DRAW_EFFECT_DISSOLVE;
 	}
 
+	// A building changing hands says so over whatever else it wears.  Drawn plain for the frames a filter
+	// holds the scene, as the burn-away above.
+	CaptureLookForDraw capture;
+	if ( CaptureLook_getForDraw( draw, capture ) && RenderEffects::TakesDrawEffect( DRAW_EFFECT_CAPTURE ) )
+	{
+		const Real geometry = draw->getTemplate()->getTemplateGeometryInfo().getMaxHeightAbovePosition();
+		CaptureShader_Pack( (float)( WW3D::Get_Sync_Time() % 3600000u ) * 0.001f, (float)capture.held, (float)capture.won,
+			(float)draw->getPositionForDraw()->z, REAL_TO_INT_CEIL( geometry ), capture.captor, parameters );
+		return DRAW_EFFECT_CAPTURE;
+	}
+
 	unsigned effect = DRAW_EFFECT_NONE;
 	const StealthLookType look = draw->getStealthDrawnLook();
 	const Real pulse = draw->getSecondMaterialPassOpacity();
@@ -1021,6 +1121,17 @@ static unsigned chooseDrawEffect( const Drawable *draw, Bool translucentPass, fl
 		parameters[3] = CombinerShader_Pack_Stealth( height, front, overPaint != FALSE, (float)fade );
 	}
 	return effect;
+}
+
+//=============================================================================
+/** The Unit Contrast option's draws: every living soldier, vehicle and aircraft, a neutral car too,
+	* since it can be taken.  A wreck or a body goes back to the ground's own look. */
+//=============================================================================
+static Bool wearsUnitContrast( const Drawable *draw )
+{
+	return TheGlobalData->m_unitContrast && !TheGlobalData->m_classicGraphics && Direct3D11_Present_Is_Enabled()
+		&& !draw->isObjectDeadForDraw()
+		&& ( draw->isKindOf( KINDOF_INFANTRY ) || draw->isKindOf( KINDOF_VEHICLE ) || draw->isKindOf( KINDOF_AIRCRAFT ) );
 }
 
 //============================================================================
@@ -1097,7 +1208,11 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 			//Unless another unrelated object controls the shroud status
 			//(Hack for prison camps which contain enemy prisoner drawables): we will assume that drawables
 			//without objects are 'particle' like and therefore don't need drawing if fogged/shrouded.
-			ss = draw->getShroudForDraw() >= OBJECTSHROUD_FOGGED ? OBJECTSHROUD_SHROUDED : OBJECTSHROUD_CLEAR;
+			//A wreck that stays has outlived its object and lies in the fog like a prop (Drawable::walkWreck).
+			if (draw->isKeptWreck())
+				ss = draw->getShroudForDraw();
+			else
+				ss = draw->getShroudForDraw() >= OBJECTSHROUD_FOGGED ? OBJECTSHROUD_SHROUDED : OBJECTSHROUD_CLEAR;
 		}
 
 		if (draw->isKindOf(KINDOF_INFANTRY))
@@ -1115,6 +1230,27 @@ void RTS3DScene::renderOneObject(RenderInfoClass &rinfo, RenderObjClass *robj, I
 		// a burning wreck the frame cannot burn (the mirror, a filter's target) goes at half, as its shadow does
 		if ( rinfo.drawEffect == DRAW_EFFECT_NONE && draw->getDissolveForDraw() >= 0.5f )
 			return;
+		// Palms and some other map trees are ordinary model draws. Pass the whole
+		// crown's range to each submesh, independent of decals and shadow quality.
+		const bool canopy = TheGlobalData->m_enhancedTrees;
+		const bool leaves = TheGlobalData->m_leafLightingMotion;
+		if ((canopy || leaves) && !TheGlobalData->m_classicGraphics &&
+				rinfo.drawEffect == DRAW_EFFECT_NONE && m_customPassMode == SCENE_PASS_DEFAULT &&
+				draw->isKindOf(KINDOF_SHRUBBERY) && draw->isKindOf(KINDOF_IMMOBILE)) {
+			const AABoxClass &box = robj->Get_Bounding_Box();
+			if (box.Extent.Z > .01f) {
+				const Vector3 pos = robj->Get_Transform().Get_Translation();
+				rinfo.drawEffect = leaves ? (canopy ? DRAW_EFFECT_TREE_BOTH : DRAW_EFFECT_TREE_LEAVES)
+					: DRAW_EFFECT_TREE_CANOPY;
+				rinfo.drawEffectParameters[0] = box.Center.Z - box.Extent.Z;
+				rinfo.drawEffectParameters[1] = .5f / box.Extent.Z;
+				rinfo.drawEffectParameters[2] = FoliagePlacement::TreeShade(pos.X, pos.Y, false, true).warm;
+				rinfo.drawEffectParameters[3] = leaves && TheGlobalData->m_useTreeSway && TheGameLogic
+					? (float)TheGameLogic->getFrame()/LOGICFRAMES_PER_SECOND : -1.f;
+			}
+		}
+		if ( rinfo.drawEffect == DRAW_EFFECT_NONE && m_customPassMode == SCENE_PASS_DEFAULT && wearsUnitContrast( draw ) )
+			rinfo.drawEffect = DRAW_EFFECT_UNIT;
 
 		// HANDLE THE SPECIAL DRAWABLE-LEVEL COLORING SETTINGS FIRST
 
@@ -1321,6 +1457,7 @@ static Real sceneElapsedMS( const Int64 &from, const Int64 &to )
 void RTS3DScene::Flush(RenderInfoClass & rinfo)
 {
 	const Bool modernFullMirror = TheWaterRenderObj && TheWaterRenderObj->isModernFullMirror();
+	const Bool drawsDecals = TheW3DShadowManager && TheW3DShadowManager->isShadowScene() && !modernFullMirror;	//the stencil pass clears the flag
 	//don't draw shadows in this mode because they interfere with destination alpha or are invisible (wireframe)
 	if (m_customPassMode == SCENE_PASS_DEFAULT && Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE && !modernFullMirror)
 		DoShadows(rinfo, false);	//draw all non-stencil shadows (decals) since they fall under other objects.
@@ -1351,6 +1488,9 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 		Direct3D11_Ray_Traced_Lights();
 	if (raysBeforeTrees)
 		Direct3D11_Ray_Traced_Shadows();
+	// Light Bounces reads the screen's colours with their sun shadows in, and stays off the trees too.
+	if (raysBeforeTrees)
+		Direct3D11_Ray_Traced_Bounces();
 
 	// Draw the trees last so they alpha blend onto everything correctly.
 	DoTrees(rinfo, !raysBeforeTrees);
@@ -1386,6 +1526,8 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 		// to grey, the one picture that has to say "not here".  So every translucent mesh in the fog
 		// keeps its full colour, on purpose.
 		Direct3D11_Shroud_Memory();
+		if (drawsDecals)
+			DoDecalsOverFog();		// a signal's light on the ground, grey in the fog like the ground until here
 		// The Direct3D 11 chain's ambient occlusion (and the haze and atmosphere with it) goes on
 		// here, over the world with every corner in its depth and under everything that blends:
 		// the fire and smoke, which write no depth, and the translucent meshes, which do.  Put on the
@@ -1394,6 +1536,9 @@ void RTS3DScene::Flush(RenderInfoClass & rinfo)
 		// every ghillie strand and cut-out edge of it.  The glass shows this scene, so it shows the
 		// occlusion and the haze of the ground behind it.
 		RenderPost::BeforeTransparent();
+		// a formation line's wall of light, past the fog's grey and the haze so it keeps its order's colour
+		if (TheInGameUI && !modernFullMirror)
+			TheInGameUI->drawOrderCurtain();
 		flushTranslucentObjects(rinfo);	//draw all translucent meshes which don't need per-poly sorting.
 	}
 
@@ -1689,10 +1834,8 @@ static void handBlastLights(RefRenderObjListClass &dynamicLights, const CameraCl
 	const RGBColor &ambient = TheGlobalData->m_terrainAmbient[0];
 	const RGBColor &diffuse = TheGlobalData->m_terrainDiffuse[0];
 	const Real map[3] = { ambient.red + diffuse.red, ambient.green + diffuse.green, ambient.blue + diffuse.blue };
-	const Real mean = (map[0] + map[1] + map[2]) / 3.0f;
 	Real base[3];
-	for (Int c = 0; c < 3; ++c)
-		base[c] = sqrtf((map[c] > 0.15f ? map[c] : 0.15f) * (mean > 0.15f ? mean : 0.15f));
+	NightLights::lampBase(map, base);
 
 	static float lights[BLAST_LIGHT_SLOTS][BLAST_LIGHT_FLOATS];
 	unsigned count = 0;
@@ -1707,6 +1850,31 @@ static void handBlastLights(RefRenderObjListClass &dynamicLights, const CameraCl
 		slot[0] = fire.x; slot[1] = fire.y; slot[2] = fire.z; slot[3] = fire.reach;
 		slot[4] = fire.red / base[0]; slot[5] = fire.green / base[1]; slot[6] = fire.blue / base[2];
 		slot[7] = fire.inner;
+		slot[8] = slot[4] * FireLights::AMBIENT_SHARE; slot[9] = slot[5] * FireLights::AMBIENT_SHARE; slot[10] = slot[6] * FireLights::AMBIENT_SHARE;
+		slot[11] = 0.0f;
+	}
+	// An orbital beam's foot lights the ground round it in the beam's own colour, nearly white, for as
+	// long as it burns there (LaserHeat::landed), the Glow option's light with it. A per-pixel light
+	// like the fires', so Direct3D 11 and SDL3 draw it and -d3d9 does not.
+	static const float ORBITAL_LIGHT_GAIN = 1.1f;
+	static const float ORBITAL_LIGHT_WHITEN = 0.5f;
+	static const float ORBITAL_LIGHT_REACH = 260.0f;
+	static const float ORBITAL_LIGHT_INNER = 30.0f;
+	static const float ORBITAL_LIGHT_LIFT = 40.0f;
+	static std::vector<LaserHeat> beams;
+	beams.clear();
+	W3DLaserDraw::gatherHeat(beams);
+	for (size_t i = 0; i < beams.size() && count < BLAST_LIGHT_SLOTS; ++i)
+	{
+		const LaserHeat &beam = beams[i];
+		if (!beam.landed)
+			continue;
+		const Vector3 colour = (beam.hue * (1.0f - ORBITAL_LIGHT_WHITEN) + Vector3(1.0f, 1.0f, 1.0f) * ORBITAL_LIGHT_WHITEN)
+			* (ORBITAL_LIGHT_GAIN * beam.light);
+		float *slot = lights[count++];
+		slot[0] = beam.end.X; slot[1] = beam.end.Y; slot[2] = beam.end.Z + ORBITAL_LIGHT_LIFT; slot[3] = ORBITAL_LIGHT_REACH;
+		slot[4] = colour.X / base[0]; slot[5] = colour.Y / base[1]; slot[6] = colour.Z / base[2];
+		slot[7] = ORBITAL_LIGHT_INNER;
 		slot[8] = slot[4] * FireLights::AMBIENT_SHARE; slot[9] = slot[5] * FireLights::AMBIENT_SHARE; slot[10] = slot[6] * FireLights::AMBIENT_SHARE;
 		slot[11] = 0.0f;
 	}
@@ -1768,6 +1936,13 @@ void RTS3DScene::Customized_Render( RenderInfoClass &rinfo )
 		Get_Extra_Pass_Polygon_Mode() == EXTRA_PASS_DISABLE)
 	{
 		TheW3DVolumetricShadowManager->renderShadowMap(rinfo.Camera);
+		// The motion vectors want the frame's camera on every frame, the sun's map or not.
+		{
+			Matrix4x4 view;
+			DX8Wrapper::Get_Transform(D3DTS_VIEW, view);
+			const Matrix4x4 deviceView = view.Transpose();
+			Direct3D11_Set_Motion_View((const float *)&deviceView);
+		}
 		// Before the frame for the same reason: it has to lie under all of it.  The pass above has just
 		// handed the backend the camera it needs.
 		if (TheGlobalData->m_atmosphere)
@@ -2444,9 +2619,9 @@ void RTS3DScene::parkSpentDynamicLights(void)
 //=============================================================================
 /** The lights' half of Customized_Render, in its order, for a pass whose draw is skipped: -headless,
 	* the undrawn stretch of -jumpToFrame, a minimised window, a lost device, a replay's fast forward and
-	* seek (29 passes in 30 skip the draw).  Only the render stepped a light's fade and parked it, so
-	* those runs kept every light pulse of the match switched on and getADynamicLight walked all of
-	* them for each new one: 28 to 37% of the main thread late in a
+	* seek (29 passes in 30 skip the draw), the shell map under the online home's unit.  Only the render
+	* stepped a light's fade and parked it, so those runs kept every light pulse of the match switched
+	* on and getADynamicLight walked all of them for each new one: 28 to 37% of the main thread late in a
 	* headless match, and a -jumpToFrame's first drawn frame lit by every muzzle flash of the jump.  The
 	* fade counts logic frames and is gated on the client frame, so a later render steps nothing twice,
 	* and a light the terrain still holds is not spent and waits for it. */

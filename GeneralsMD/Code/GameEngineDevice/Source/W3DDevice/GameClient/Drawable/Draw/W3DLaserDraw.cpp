@@ -120,6 +120,48 @@ static const Real HEAD_GLOW_WHITEN							= 0.6f;
 static const Real ARRIVAL_KICK									= 0.3f;			// the impact flares' extra width as the head lands
 static const Real ARRIVAL_KICK_MS								= 60.0f;		// and how long that takes to settle
 static const UnsignedInt CONTINUE_MS						= 150;			// a beam between the same two this recent: no travel
+// An orbital beam, the Particle Cannon's 3500 units out of the sky and the uplink's beam up to it,
+// travels where it can be seen: the sky far above any camera in a flash, the last stretch over the
+// ground slowly enough to watch, and for the uplink's beam the same the other way up. The logic's
+// damage, its blast and its burn start the moment the beam is made, so the head lands 0.38 s after,
+// the most the blast going off first could hide (0.67 s showed the blast plainly before the beam).
+// While it comes down and as it lands, its flares are drawn this much of their full width at least,
+// since the beam itself is still a thread.
+static const Real ORBITAL_LENGTH								= 1500.0f;	// world units: no unit's laser is half as long
+static const Real ORBITAL_NEAR_GROUND						= 300.0f;		// world units of the slow stretch: what a camera over the hit sees of the sky
+static const Real ORBITAL_NEAR_MS								= 300.0f;	// the hit's own blast goes off as the beam is made, so it lands soon after
+static const Real ORBITAL_SKY_MS								= 80.0f;		// the rest of the beam
+static const Real ORBITAL_LEAST_REACH						= 10.0f;		// world units out of the muzzle on the first picture
+static const char *const ORBITAL_SHOCKWAVE			= "ReforgedParticleCannonShockwave";	// a ring across the ground as it lands
+static const Real ORBITAL_LEAST_SCALE						= 0.6f;
+static const Real ORBITAL_ARRIVAL_KICK					= 1.2f;
+static const Real ORBITAL_ARRIVAL_KICK_MS				= 400.0f;
+// Once it has landed, an orbital beam pours bolts of lightning along its sides for as long as it
+// burns: down out of the sky into the hit, or up out of the uplink. Anything inside the beam is lost
+// in its white middle and its halo (wide soft knots read as the glow breathing, 2026-12-21), so these
+// are thin, hot and stand off the middle, each at its own angle round the beam, picked again every
+// pass; straight streaks were too tidy for the owner, so each bolt is a zigzag that jumps to a new
+// one every FLOW_JAG_MS. They run over the stretch nearest the ground, where a camera sees it, fading
+// in where they enter it and into the impact flare or the sky where they leave, and thin out with
+// the beam. On the picture's clock, so they pour on across the uplink's rebuild and a -video
+// recording gets the same bolts every run.
+static const Int FLOW_COUNT											= 12;
+static const Real FLOW_WINDOW										= 480.0f;		// world units of beam they run over
+static const Real FLOW_SPEED										= 900.0f;		// world units a second, give or take FLOW_SPEED_SPREAD
+static const Real FLOW_SPEED_SPREAD							= 0.3f;
+static const Real FLOW_LENGTH										= 110.0f;		// a bolt's middle, between its round caps
+static const Int FLOW_KINKS											= 6;				// straight runs in a bolt's middle
+static const Int FLOW_POINTS										= 3 * FLOW_KINKS + 1;	// each cap as many points as the middle: glowTexel's thirds
+static const Real FLOW_JAG											= 0.45f;			// how far a kink stands off the bolt's line, over the beam's widest layer
+static const UnsignedInt FLOW_JAG_MS						= 45;
+static const Real FLOW_WIDTH_SCALE							= 0.15f;		// over the beam's widest layer
+static const Real FLOW_MIN_WIDTH								= 3.0f;
+static const Real FLOW_NEAREST									= 0.35f;		// off the middle, over the beam's widest layer: hugging it,
+static const Real FLOW_FURTHEST									= 0.65f;		// where a whole width out they looked unrelated to it (owner)
+static const Real FLOW_WHITEN										= 0.6f;
+static const Real FLOW_ENTER_SHARE							= 0.35f;		// of the stretch, fading in at the sky's end
+static const Real FLOW_LEAVE_SHARE							= 0.1f;			// and out into the hit
+static const Real FLOW_RAMP_MS									= 250.0f;		// after the head lands
 
 // The beams drawn lately, by who fired at whom, so a beam fired again before the last one is gone
 // carries on rather than travelling out once more.
@@ -169,16 +211,63 @@ static void markBeamSeen( DrawableID parent, DrawableID target, UnsignedInt now 
 	s_beamsSeen[ slot ].ms = now;
 }
 
+// The uplink's rising beam has no parent, and the cannon builds it again as it stops firing, so it
+// is known by the ground it stands on: one built again where a rising beam stood this recently
+// starts whole instead of climbing out of the dish a second time. Only across the ground, since
+// the beam stands on the dish until the raised antenna's bones take it a little higher.
+struct OrbitalSeen
+{
+	Coord3D foot;
+	UnsignedInt ms;
+};
+static const Int ORBITALS_SEEN = 8;
+static OrbitalSeen s_orbitalsSeen[ ORBITALS_SEEN ];
+static const Real ORBITAL_SAME_FOOT = 60.0f;	// world units across the ground
+
+static Bool continuesOrbital( const Coord3D &foot, UnsignedInt now )
+{
+	for( Int i = 0; i < ORBITALS_SEEN; i++ )
+	{
+		const OrbitalSeen &seen = s_orbitalsSeen[ i ];
+		const Real dx = seen.foot.x - foot.x;
+		const Real dy = seen.foot.y - foot.y;
+		if( now - seen.ms <= CONTINUE_MS && dx * dx + dy * dy <= ORBITAL_SAME_FOOT * ORBITAL_SAME_FOOT )
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void markOrbitalSeen( const Coord3D &foot, UnsignedInt now )
+{
+	Int slot = 0;
+	for( Int i = 0; i < ORBITALS_SEEN; i++ )
+	{
+		OrbitalSeen &seen = s_orbitalsSeen[ i ];
+		const Real dx = seen.foot.x - foot.x;
+		const Real dy = seen.foot.y - foot.y;
+		if( dx * dx + dy * dy <= ORBITAL_SAME_FOOT * ORBITAL_SAME_FOOT )
+		{
+			slot = i;
+			break;
+		}
+		if( now - seen.ms > now - s_orbitalsSeen[ slot ].ms )
+			slot = i;	// the stalest so far
+	}
+	s_orbitalsSeen[ slot ].foot = foot;
+	s_orbitalsSeen[ slot ].ms = now;
+}
+
 // ponytail: chosen by template name so no INI field and no checksum change; a "Glow" field in
 // W3DLaserDraw is the upgrade if a beam ever needs it on its own. Every weapon laser in ZH ends in
-// LaserBeam; the data streams, the waypoint line and the Particle Cannon's beams do not. The
+// LaserBeam, and the Particle Cannon's beam between the uplink, orbit and its target is
+// OrbitalLaser; the data streams, the waypoint line and the cannon's connectors are neither. The
 // Avenger's target designator is a marker, not a weapon, and keeps EA's thin blue line.
 static Bool beamGlows( const Thing *thing )
 {
 	if( !thing || !thing->getTemplate() )
 		return FALSE;
 	const AsciiString &name = thing->getTemplate()->getName();
-	return name.endsWith( "LaserBeam" ) && name != "AvengerTargetingLaserBeam";
+	return ( name.endsWith( "LaserBeam" ) && name != "AvengerTargetingLaserBeam" ) || name.endsWith( "OrbitalLaser" );
 }
 
 // The falloff from one at the middle (0) to zero at the edge (1), across the width and over a cap.
@@ -421,10 +510,16 @@ W3DLaserDraw::W3DLaserDraw( Thing *thing, const ModuleData* moduleData ) :
 	m_started(FALSE),
 	m_travels(FALSE),
 	m_travelDrawn(FALSE),
+	m_orbital(FALSE),
+	m_shockwaveSent(FALSE),
+	m_sinceArrivalMs(0.0f),
+	m_hue(1.0f, 1.0f, 1.0f),
 	m_texture(NULL),
 	m_textureAspectRatio(1.0f),
 	m_selfDirty(TRUE)
 {
+	for( Int f = 0; f < FLOW_COUNT; f++ )
+		m_flow3D[ f ] = NULL;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -508,7 +603,7 @@ void W3DLaserDraw::buildRenderObjects( Bool madeInTick )
 	} //end segment loop
 
 	// Off (and Classic) is EA's beam alone, so a beam fired then makes none of the glow's lines
-	if( beamGlows( getDrawable() ) && glowStrength() > 0.0f )
+	if( beamGlows( getDrawable() ) && glowStrength() > 0.0f && !(TheGlobalData && TheGlobalData->m_noRenderDevice) )
 	{
 		TextureClass *glowTexture = peekGlowTexture();
 
@@ -570,6 +665,11 @@ W3DLaserDraw::~W3DLaserDraw( void )
 			W3DDisplay::m_3DScene->Remove_Render_Object( m_flare3D[ f ] );
 			REF_PTR_RELEASE( m_flare3D[ f ] );
 		}
+		for( Int f = 0; f < FLOW_COUNT && m_flow3D[ f ]; f++ )
+		{
+			W3DDisplay::m_3DScene->Remove_Render_Object( m_flow3D[ f ] );
+			REF_PTR_RELEASE( m_flow3D[ f ] );
+		}
 		for( size_t b = 0; b < s_glowingBeams.size(); b++ )
 		{
 			if( s_glowingBeams[ b ] == this )
@@ -611,24 +711,45 @@ void W3DLaserDraw::doDrawModule(const Matrix3D* transformMtx)
 	// the travel: how far out the head is (1 once it has arrived, or for a beam that starts whole)
 	// and how long ago it arrived, negative while it is still on its way
 	Real reach = 1.0f;
-	Real sinceArrivalMs = ARRIVAL_KICK_MS;
+	Real sinceArrivalMs = ORBITAL_ARRIVAL_KICK_MS;	// settled, for either kick
 	if( m_glow3D && data->m_segments == 1 )
 	{
 		const UnsignedInt now = WW3D::Get_Sync_Time();
+		Coord3D full = *update->getEndPos();
+		full.sub( update->getStartPos() );
+		m_orbital = full.length() >= ORBITAL_LENGTH;
+		const Bool rising = m_orbital && full.z > 0.0f && update->getParentID() == INVALID_DRAWABLE_ID;
 		if( !m_started )
 		{
 			m_started = TRUE;
 			m_birthMs = now;
-			// Off in the Glow option is EA's beam, which never travelled
-			m_travels = glowStrength() > 0.0f && !continuesBeam( update->getParentID(), update->getFiredAtID(), now );
+			// Off in the Glow option is EA's beam, which never travelled. Nor does one first drawn
+			// after its first frame: the camera only now reached it, and it is long out.
+			m_travels = glowStrength() > 0.0f && TheGameLogic->getFrame() - m_birthFrame <= 1
+				&& !continuesBeam( update->getParentID(), update->getFiredAtID(), now )
+				&& !( rising && continuesOrbital( *update->getStartPos(), now ) );
 		}
 		markBeamSeen( update->getParentID(), update->getFiredAtID(), now );
-		if( m_travels )
+		if( rising )
+			markOrbitalSeen( *update->getStartPos(), now );
+		const Real sinceBirthMs = (Real)( now - m_birthMs );
+		if( m_travels && m_orbital )
 		{
-			Coord3D full = *update->getEndPos();
-			full.sub( update->getStartPos() );
+			sinceArrivalMs = sinceBirthMs - ( ORBITAL_SKY_MS + ORBITAL_NEAR_MS );
+			const Real length = full.length();
+			const Real sky = length - ORBITAL_NEAR_GROUND;
+			Real out;
+			if( full.z < 0.0f )
+				out = ( sinceBirthMs < ORBITAL_SKY_MS ) ? sky * sinceBirthMs / ORBITAL_SKY_MS
+					: sky + ORBITAL_NEAR_GROUND * ( sinceBirthMs - ORBITAL_SKY_MS ) / ORBITAL_NEAR_MS;
+			else
+				out = ( sinceBirthMs < ORBITAL_NEAR_MS ) ? ORBITAL_NEAR_GROUND * sinceBirthMs / ORBITAL_NEAR_MS
+					: ORBITAL_NEAR_GROUND + sky * ( sinceBirthMs - ORBITAL_NEAR_MS ) / ORBITAL_SKY_MS;
+			reach = MIN( MAX( out, ORBITAL_LEAST_REACH ) / length, 1.0f );
+		}
+		else if( m_travels )
+		{
 			const Real travelMs = MIN( MAX( full.length() / TRAVEL_SPEED * 1000.0f, TRAVEL_MIN_MS ), TRAVEL_MAX_MS );
-			const Real sinceBirthMs = (Real)( now - m_birthMs );
 			sinceArrivalMs = sinceBirthMs - travelMs;
 			// a head a hair out of the muzzle on the first picture, so it has a direction to draw along
 			reach = MIN( MAX( sinceBirthMs / travelMs, 0.05f ), 1.0f );
@@ -855,6 +976,16 @@ void W3DLaserDraw::doDrawModule(const Matrix3D* transformMtx)
 			system->start();
 	}
 
+	if( m_glow3D && m_orbital && m_travels && !m_shockwaveSent && sinceArrivalMs >= 0.0f
+			&& update->getEndPos()->z < update->getStartPos()->z )
+	{
+		m_shockwaveSent = TRUE;
+		const ParticleSystemTemplate *ring = TheParticleSystemManager->findTemplate( ORBITAL_SHOCKWAVE );
+		ParticleSystem *system = ring ? TheParticleSystemManager->createParticleSystem( ring ) : NULL;
+		if( system )
+			system->setPosition( update->getEndPos() );
+	}
+
 	if( m_glow3D )
 		drawGlow( update->getWidthScale(), sinceArrivalMs );
 }
@@ -888,6 +1019,8 @@ void W3DLaserDraw::drawGlow( Real widthScale, Real sinceArrivalMs )
 			m_glow3D[ g ]->Set_Color( Vector3( 0.0f, 0.0f, 0.0f ) );
 		for( Int f = 0; f < FLARE_COUNT; f++ )
 			m_flare3D[ f ]->Set_Color( Vector3( 0.0f, 0.0f, 0.0f ) );
+		for( Int f = 0; f < FLOW_COUNT && m_flow3D[ f ]; f++ )
+			m_flow3D[ f ]->Set_Color( Vector3( 0.0f, 0.0f, 0.0f ) );
 		m_light = 0.0f;
 		return;
 	}
@@ -908,6 +1041,8 @@ void W3DLaserDraw::drawGlow( Real widthScale, Real sinceArrivalMs )
 	const Vector3 white( 1.0f, 1.0f, 1.0f );
 	const Real light = brightness * fade;
 	m_light = light;
+	m_hue = hue;
+	m_sinceArrivalMs = sinceArrivalMs;
 
 	// glowHue's brightest channel is one, so no colour passes one before the flicker
 	const Vector3 colors[ GLOW_LAYERS ] =
@@ -939,7 +1074,9 @@ void W3DLaserDraw::drawGlow( Real widthScale, Real sinceArrivalMs )
 		if( f == 0 )
 			direction /= length;
 		const Real shimmer = flicker( seed + 3 + f, FLARE_FLICKER );
-		Real width = MAX( widest * FLARE_WIDTH_SCALE[ f ], FLARE_MIN_WIDTH[ f ] ) * widthScale * shimmer * ( 0.6f + 0.4f * fade );
+		const Real scale = ( m_orbital && f >= 2 && sinceArrivalMs < ORBITAL_ARRIVAL_KICK_MS )
+			? MAX( widthScale, ORBITAL_LEAST_SCALE ) : widthScale;
+		Real width = MAX( widest * FLARE_WIDTH_SCALE[ f ], FLARE_MIN_WIDTH[ f ] ) * scale * shimmer * ( 0.6f + 0.4f * fade );
 		Real whiten = FLARE_WHITEN[ f ];
 		if( f >= 2 && sinceArrivalMs < 0.0f )
 		{
@@ -949,7 +1086,9 @@ void W3DLaserDraw::drawGlow( Real widthScale, Real sinceArrivalMs )
 		}
 		else if( f >= 2 )
 		{
-			width *= 1.0f + ARRIVAL_KICK * MAX( 1.0f - sinceArrivalMs / ARRIVAL_KICK_MS, 0.0f );
+			const Real kick = m_orbital ? ORBITAL_ARRIVAL_KICK : ARRIVAL_KICK;
+			const Real kickMs = m_orbital ? ORBITAL_ARRIVAL_KICK_MS : ARRIVAL_KICK_MS;
+			width *= 1.0f + kick * MAX( 1.0f - sinceArrivalMs / kickMs, 0.0f );
 		}
 		const Vector3 &at = ( f < 2 ) ? m_beamStart : m_beamEnd;
 		// a glow line with no middle is a round glow (glowTexel); its middle is kept a hair long so
@@ -962,10 +1101,119 @@ void W3DLaserDraw::drawGlow( Real widthScale, Real sinceArrivalMs )
 		line->Set_Points( GLOW_LINE_POINTS, flarePoints );
 		line->Set_Color( ( hue * ( 1.0f - whiten ) + white * whiten ) * MIN( light * shimmer, 1.0f ) );
 	}
+
+	if( m_orbital )
+		drawFlow( widest, MIN( widthScale, 1.0f ), hue, light, sinceArrivalMs );
+}
+
+// one in 0..1 for a seed, the same on every run
+static Real flowHash( UnsignedInt seed )
+{
+	UnsignedInt h = seed * 2654435761u;
+	h ^= h >> 15;
+	h *= 2246822519u;
+	h ^= h >> 13;
+	return ( h & 0xFFFF ) / 65535.0f;
 }
 
 //-------------------------------------------------------------------------------------------------
-/** -heathaze: every glowing beam the viewer can see, as last placed. Read from the beams themselves
+/** The bolts an orbital beam pours along its sides once it has landed (FLOW_COUNT above), each on
+	* its own clock over the stretch nearest the ground, from start to end; widest is the beam's widest
+	* layer before widthScale, which takes the bolts in, thins them and dims them as the beam goes. */
+//-------------------------------------------------------------------------------------------------
+void W3DLaserDraw::drawFlow( Real widest, Real widthScale, const Vector3 &hue, Real light, Real sinceArrivalMs )
+{
+	if( m_flow3D[ 0 ] == NULL )
+	{
+		TextureClass *glowTexture = peekGlowTexture();
+		for( Int f = 0; f < FLOW_COUNT; f++ )
+		{
+			SegmentedLineClass *line = NEW SegmentedLineClass;
+			line->Set_Shader( glowingAdditiveShader() );
+			line->Set_Texture( glowTexture );
+			line->Set_Texture_Mapping_Mode( SegLineRendererClass::TILED_TEXTURE_MAP );
+			line->Set_Texture_Tile_Factor( 1.0f / ( FLOW_POINTS - 1 ) );
+			W3DDisplay::m_3DScene->Add_Render_Object( line );
+			m_flow3D[ f ] = line;
+		}
+	}
+
+	Vector3 direction = m_beamEnd - m_beamStart;
+	const Real length = direction.Length();
+	const Real ramp = MIN( MAX( sinceArrivalMs / FLOW_RAMP_MS, 0.0f ), 1.0f ) * widthScale;
+	if( length <= 0.0f || ramp <= 0.0f )
+	{
+		for( Int f = 0; f < FLOW_COUNT; f++ )
+			m_flow3D[ f ]->Set_Color( Vector3( 0.0f, 0.0f, 0.0f ) );
+		return;
+	}
+	direction /= length;
+
+	// coming down, the stretch is the beam's last and the bolts fade in at its sky end; going up, it
+	// is the first and they come out of the uplink bright and fade into the sky
+	const Bool down = m_beamEnd.Z < m_beamStart.Z;
+	const Real stretch = MIN( FLOW_WINDOW, length );
+	const Real stretchStart = down ? length - stretch : 0.0f;
+	const Real enterShare = down ? FLOW_ENTER_SHARE : FLOW_LEAVE_SHARE;
+	const Real leaveShare = down ? FLOW_LEAVE_SHARE : FLOW_ENTER_SHARE;
+	// two directions square to the beam, to stand each bolt off its middle and bend its kinks
+	Vector3 across;
+	Vector3::Cross_Product( direction, fabsf( direction.Z ) < 0.9f ? Vector3( 0.0f, 0.0f, 1.0f ) : Vector3( 1.0f, 0.0f, 0.0f ), &across );
+	across.Normalize();
+	Vector3 around;
+	Vector3::Cross_Product( direction, across, &around );
+	const UnsignedInt now = WW3D::Get_Sync_Time();
+	const UnsignedInt jagStep = now / FLOW_JAG_MS;
+	const UnsignedInt seed = (UnsignedInt)getDrawable()->getID() * 131;
+	const Real width = MAX( widest * FLOW_WIDTH_SCALE, FLOW_MIN_WIDTH ) * widthScale;
+	const Real jag = widest * FLOW_JAG * widthScale;
+	const Vector3 white( 1.0f, 1.0f, 1.0f );
+	const Vector3 color = hue * ( 1.0f - FLOW_WHITEN ) + white * FLOW_WHITEN;
+	const Vector3 kinkStep = direction * ( FLOW_LENGTH / FLOW_KINKS );
+	const Vector3 capStep = direction * ( width * 0.5f / FLOW_KINKS );
+	for( Int f = 0; f < FLOW_COUNT; f++ )
+	{
+		// its own speed and its own start on the clock, both for good; its own angle and distance
+		// off the middle for each pass down the stretch
+		const Real speed = FLOW_SPEED * ( 1.0f + FLOW_SPEED_SPREAD * ( flowHash( seed + f ) * 2.0f - 1.0f ) );
+		const UnsignedInt periodMs = (UnsignedInt)( stretch / speed * 1000.0f ) + 1;
+		const UnsignedInt clock = now + (UnsignedInt)( flowHash( seed + 37 + f ) * periodMs );
+		const UnsignedInt pass = clock / periodMs;
+		const Real progress = (Real)( clock % periodMs ) / periodMs;
+		const Real angle = flowHash( seed * 7 + pass * 61 + f ) * 2.0f * PI;
+		const Real distance = widest * widthScale * ( FLOW_NEAREST + ( FLOW_FURTHEST - FLOW_NEAREST ) * flowHash( seed * 11 + pass * 89 + f ) );
+		const Real envelope = MIN( progress / enterShare, 1.0f ) * MIN( ( 1.0f - progress ) / leaveShare, 1.0f );
+		const Vector3 at = m_beamStart + direction * ( stretchStart + progress * stretch )
+			+ ( across * cosf( angle ) + around * sinf( angle ) ) * distance;
+
+		// a straight cap behind, the zigzag, a straight cap past; the middle's two ends stay on the
+		// bolt's line, every kink between them stands off it its own way
+		Vector3 flowPoints[ FLOW_POINTS ];
+		const Vector3 first = at - direction * ( FLOW_LENGTH * 0.5f );
+		for( Int k = 0; k <= FLOW_KINKS; k++ )
+		{
+			flowPoints[ k ] = first - capStep * (Real)( FLOW_KINKS - k );
+			Vector3 kink = first + kinkStep * (Real)k;
+			if( k > 0 && k < FLOW_KINKS )
+			{
+				const UnsignedInt kinkSeed = seed * 13 + jagStep * 97 + f * 17 + k;
+				const Real turn = flowHash( kinkSeed ) * 2.0f * PI;
+				const Real reach = jag * ( 0.4f + 0.6f * flowHash( kinkSeed + 5 ) );
+				kink += ( across * cosf( turn ) + around * sinf( turn ) ) * reach;
+			}
+			flowPoints[ FLOW_KINKS + k ] = kink;
+			flowPoints[ 2 * FLOW_KINKS + k ] = first + kinkStep * (Real)FLOW_KINKS + capStep * (Real)k;
+		}
+		SegmentedLineClass *line = m_flow3D[ f ];
+		line->Set_Width( width );
+		line->Set_Points( FLOW_POINTS, flowPoints );
+		line->Set_Color( color * MIN( light * ramp * envelope, 1.0f ) );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** -heathaze, and the light an orbital beam's foot throws (W3DScene): every glowing beam the viewer
+	* can see, as last placed. Read from the beams themselves
 	* rather than a list filled while drawing, because a render pass draws the drawables only when the
 	* logic clock moved and the haze is gathered on every one. The test is smoothMotionApply's. */
 //-------------------------------------------------------------------------------------------------
@@ -982,8 +1230,14 @@ void W3DLaserDraw::gatherHeat( std::vector<LaserHeat> &beams )
 		heat.start = laser->m_beamStart;
 		heat.end = laser->m_beamEnd;
 		heat.glowWidth = laser->m_glowWidth;
-		heat.coreRadius = laser->m_bodyWidth * 0.5f;
+		// an orbital beam's halo is as wide as a building: bent, the whole column snakes like lightning,
+		// so all of it stands still and only the air round it shimmers. Over its foot only the body
+		// stays still, or the halo-wide band leaves the column's shimmer a fifth of its strength.
+		heat.coreRadius = ( laser->m_orbital ? laser->m_glowWidth : laser->m_bodyWidth ) * 0.5f;
+		heat.bodyRadius = laser->m_bodyWidth * 0.5f;
 		heat.light = laser->m_light;
+		heat.hue = laser->m_hue;
+		heat.landed = laser->m_orbital && laser->m_sinceArrivalMs >= 0.0f && laser->m_beamEnd.Z < laser->m_beamStart.Z;
 		beams.push_back( heat );
 	}
 }
@@ -1030,5 +1284,9 @@ void W3DLaserDraw::loadPostProcess( void )
 	DrawModule::loadPostProcess();
 
 	m_selfDirty = true;	// so we update the first time after reload
+	// a beam saved mid-shot is out already: it neither travels nor lands again
+	m_started = TRUE;
+	m_travels = FALSE;
+	m_shockwaveSent = TRUE;
 
 }  // end loadPostProcess

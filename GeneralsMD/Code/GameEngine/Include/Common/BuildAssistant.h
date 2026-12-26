@@ -137,7 +137,8 @@ public:
 		NO_ENEMY_OBJECT_OVERLAP	= 0x00000020,	///< Can't overlap enemy objects only.			
 		IGNORE_STEALTHED				= 0x00000040, ///< Units that we can't see are legal to "build" on. (when moving mouse around)
 		FAIL_STEALTHED_WITHOUT_FEEDBACK = 0x00000080, ///< USE WITH IGNORE_STEALTHED except it will fail without BIB feedback (when clicking to place).
-		IGNORE_UNSEEN						= 0x00000100	///< Client only: what the local player cannot see is legal to build on (BuildAssistant_isHiddenFromLocalPlayer); never from logic
+		IGNORE_UNSEEN						= 0x00000100,	///< Client only: what the local player cannot see is legal to build on (BuildAssistant_isHiddenFromLocalPlayer); never from logic
+		AI_NARROW_MARGIN				= 0x00000200	///< Skirmish AI only: one pathfind cell round other buildings instead of its three; its last-resort searches
 	};
 
 public:
@@ -209,8 +210,8 @@ public:
 	virtual Bool isPossibleToMakeUnit( Object *builder, const ThingTemplate *whatToBuild ) const;
 
 	/** The template the builder's own build button names for whatToBuild, which differs from it when
-		the two are reskins of each other: asked for an AmericaVehicleChinook, a Turkiye Supply Center
-		makes its TurkiyeVehicleChinook.  NULL when no button builds it. */
+		the two are reskins of each other: asked for one side's unit, a builder whose button names
+		that unit's reskin makes the reskin.  NULL when no button builds it. */
 	const ThingTemplate *findBuildButtonTemplate( Object *builder, const ThingTemplate *whatToBuild ) const;
 
 	/** Whether the builder's own command bar offers the player a button for whatToBuild: a build

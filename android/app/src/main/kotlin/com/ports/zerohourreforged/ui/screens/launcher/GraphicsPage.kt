@@ -33,12 +33,16 @@ import com.ports.zerohourreforged.ui.components.SectionContainer
  * window, and both apply to the next time the game starts. Settings holds what the launcher itself
  * draws - language, appearance, the touch layers - and this page holds what the game draws with.
  *
- * <p>Three sections: the compiled backend, the render size, then the backend's test. The test sits
- * last so the setting a player came to change is not pushed down by diagnostics.
+ * <p>Four sections: the compiled backend, the render size, the camera's zoom range, then the
+ * backend's test. The test sits last so the setting a player came to change is not pushed down by
+ * diagnostics.
  *
  * @param backend the compiled backend, [GRAPHICS_BACKEND_VULKAN] or [GRAPHICS_BACKEND_GLES].
  * @param resolution the saved render size, [com.ports.zerohourreforged.DisplayResolution.AUTO] or a
  *   mode's key.
+ * @param cameraZoomOut how far the wheel and the pinch may zoom out, as a percentage of the game's
+ *   own range.
+ * @param cameraZoomIn how close they may zoom in, as a percentage of the game's own closest zoom.
  * @param results the compiled backend's stored test report, and [testing] the backend whose test runs now.
  */
 @Composable
@@ -47,6 +51,10 @@ internal fun ColumnScope.GraphicsPage(
     onBackendChange: (String) -> Unit,
     resolution: String,
     onResolutionChange: (String) -> Unit,
+    cameraZoomOut: Int,
+    onCameraZoomOutChange: (Int) -> Unit,
+    cameraZoomIn: Int,
+    onCameraZoomInChange: (Int) -> Unit,
     results: Map<String, String>,
     testing: String?,
     onTestGraphics: (String) -> Unit,
@@ -74,6 +82,21 @@ internal fun ColumnScope.GraphicsPage(
         ResolutionSection(
             current = resolution,
             onResolutionChange = onResolutionChange,
+        )
+    }
+
+    SectionContainer(
+        title = stringResource(R.string.graphics_camera_title),
+        help = HelpTopic(
+            title = R.string.help_graphics_camera_title,
+            body = R.string.help_graphics_camera_body,
+        ),
+    ) {
+        CameraSection(
+            zoomOut = cameraZoomOut,
+            onZoomOutChange = onCameraZoomOutChange,
+            zoomIn = cameraZoomIn,
+            onZoomInChange = onCameraZoomInChange,
         )
     }
 

@@ -32,6 +32,8 @@
 // INCLUDES ///////////////////////////////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
+#include <cmath>
+
 #include "Lib/WideCharFns.h"
 
 #include "Common/ActionManager.h"
@@ -61,6 +63,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/ApocalypseDirector.h"
 #include "GameLogic/ExperienceTracker.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/DirectStrikeDirector.h"
 #include "GameLogic/DirectStrikeStats.h"
@@ -181,9 +184,7 @@ static Object *pickRepairBuilder( Player *player, const Object *target )
 	return pick.best[ 0 ] ? pick.best[ 0 ] : pick.best[ 1 ];
 }
 #include "GameLogic/Module/BodyModule.h"
-#include "GameLogic/Module/OCLSpecialPower.h"
 #include "GameLogic/Module/OpenContain.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/Module/ProductionUpdate.h"
 #include "GameLogic/Module/SpecialPowerModule.h"
 #include "GameLogic/ScriptActions.h"
@@ -202,6 +203,7 @@ static Object *pickRepairBuilder( Player *player, const Object *target )
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/KeyDefs.h"
+#include "GameClient/MatchMessages.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
@@ -291,7 +293,7 @@ static void doSetRallyPoint( Object *obj, const Coord3D& pos, Object *enterTarge
 		{
 
 			// display error message to user
-			TheInGameUI->message( TheGameText->fetch( "GUI:RallyPointNoPath" ) );
+			TheInGameUI->message( "GUI:RallyPointNoPath" );
 
 			// play the no can do sound
 			static AudioEventRTS rallyNotSet("UnableToSetRallyPoint");
@@ -549,24 +551,6 @@ void GameLogic::prepareNewGame( Int gameMode, GameDifficulty diff, Int rankPoint
 }  // end prepareNewGame
 
 //-------------------------------------------------------------------------------------------------
-/** What each smoke signal says on an ally's screen, indexed by SignalKind.  The smoke is the sender's
-	* colour, so the kind is told apart by the mark it lays on the ground.  No signal uses
-	* RADAR_EVENT_UNDER_ATTACK, because Radar::tryEvent refuses a real attack warning within ten
-	* seconds of one of those. */
-//-------------------------------------------------------------------------------------------------
-struct SignalLook
-{
-	RadarEventType radarEvent;
-	const char *announcementLabel;
-};
-
-static const SignalLook SIGNAL_LOOKS[ SIGNAL_KIND_COUNT ] =
-{
-	{ RADAR_EVENT_BATTLE_PLAN,	"GUI:SignalAttackPlaced" },
-	{ RADAR_EVENT_CONSTRUCTION,	"GUI:SignalDefendPlaced" },
-	{ RADAR_EVENT_INFORMATION,	"GUI:SignalAttentionPlaced" },
-};
-
 /// the mark on the ground and the radar ping go together, as long as the feed's line
 static const Real SIGNAL_SECONDS = 10.0f;
 
@@ -630,16 +614,6 @@ static Bool BlindOrder_targetWasInReach( const Object *target, Int playerIndex )
 	return FALSE;
 }
 
-/** Could the issuer have clicked the target's radar ring?  The client offers a fogged enemy to an
-	* attack only as a ring from the last sweep (InGameUI::attackListSpot), so the ring is up to a sweep
-	* plus a run-ahead older than the order; the target can have driven that far out of the circle. */
-static Bool BlindOrder_targetOnRadar( const Object *target, const Player *issuer )
-{
-	const Real slack = BlindOrder_targetSpeed( target )
-		* (Real)( RadarCoverageBehavior::sweepFrames() + BLIND_ORDER_CLICK_WINDOW_FRAMES );
-	return RadarCoverageBehavior::mayShowContact( issuer, target, slack );
-}
-
 //-------------------------------------------------------------------------------------------------
 /** The cheat witness's half of an order: one that names an enemy object the issuer could not have
 	* seen when clicking it.  The client draws an enemy only while it is in sight or, for a structure,
@@ -651,8 +625,7 @@ static Bool BlindOrder_targetOnRadar( const Object *target, const Player *issuer
 	* on an order at a tank parked beside the enemy's command centre, across a map nobody had scouted.
 	* What it asks is Object::isUnknownTo, the logic's own "neither in sight nor remembered" (ally
 	* sight and reveals included, a passenger never unknown), and then whether the target can have
-	* been in sight a run-ahead earlier, or on the issuer's radar as a ring the attack circle offers
-	* (BlindOrder_targetOnRadar).  Never getShroudedStatus, whose "ever seen" each machine's
+	* been in sight a run-ahead earlier.  Never getShroudedStatus, whose "ever seen" each machine's
 	* drawing notes differently.  Detection only: it decides nothing and is no part of the CRC.
 	* ponytail: a target with no sight anywhere near it, so the hack it catches shows armies and bases
 	* across the map, not a unit a screen past the edge of sight. */
@@ -690,8 +663,7 @@ void GameLogic::witnessBlindOrder( const GameMessage *msg, const Player *issuer 
 			|| ( target->getContain() && target->getContain()->isGarrisonable() ) )
 		return;
 
-	if( target->isUnknownTo( index ) && !BlindOrder_targetWasInReach( target, index )
-			&& !BlindOrder_targetOnRadar( target, issuer ) )
+	if( target->isUnknownTo( index ) && !BlindOrder_targetWasInReach( target, index ) )
 	{
 		++m_blindOrders[ index ];
 		DEBUG_LOG(( "CHEATWITNESS: frame %d, player %d ordered %s at object %d, out of its sight\n", m_frame, index,
@@ -1074,7 +1046,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			DEBUG_LOG(( "MONEY TRANSFER: frame %d player %d gave %u to player %d, now %u and %u\n", getFrame(),
 									thisPlayer->getPlayerIndex(), moved, targetIndex,
 									thisPlayer->getMoney()->countMoney(), target->getMoney()->countMoney() ));
-			if( TheInGameUI )
+			if( TheInGameUI && !MatchMessages_note( NOTE_MONEY, thisPlayer, NULL, (Int)moved, target ) )
 			{
 				if( thisPlayer == ThePlayerList->getLocalPlayer() )
 					TheInGameUI->message( "GUI:MoneyTransferSent", (Int)moved, target->getPlayerDisplayName().str() );
@@ -1388,14 +1360,14 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			// argument 2 is target object
 			ObjectID targetID = msg->getArgument(1)->objectID;
 			Object *target = TheGameLogic->findObjectByID( targetID );
-			if( !target )
+			if( FogOrder_goToEmptySpot( msg, target, currentlySelectedGroup ) || !target )
 			{
 				break;
 			}
 
 			// Command button options -- special power may care about variance options
 			UnsignedInt options = msg->getArgument( 2 )->integer;
-			
+
 			// check for possible specific source, ignoring selection.
 			ObjectID sourceID = msg->getArgument(3)->objectID;
 			Object* source = TheGameLogic->findObjectByID(sourceID);
@@ -1846,7 +1818,17 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			if( currentlySelectedGroup )
 			{
 				currentlySelectedGroup->releaseWeaponLockForGroup(LOCKED_TEMPORARILY);	// release any temporary locks.
-				currentlySelectedGroup->groupEnter( enter, CMD_FROM_PLAYER );
+				if( OrderQueue::isFetch( msg ) )
+				{
+					Object *passenger = TheGameLogic->findObjectByID( msg->getArgument( 0 )->objectID );
+					// sanity, the player must actually control this object
+					if( passenger != NULL && passenger->getControllingPlayer() == thisPlayer && passenger->getAIUpdateInterface() != NULL )
+						currentlySelectedGroup->groupFetchPassenger( passenger, CMD_FROM_PLAYER );
+				}
+				else
+				{
+					currentlySelectedGroup->groupEnter( enter, CMD_FROM_PLAYER );
+				}
 			}
 
 			break;
@@ -1950,8 +1932,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		{
 			Object *dockBuilding = TheGameLogic->findObjectByID( msg->getArgument( 0 )->objectID );
 
-			// sanity
-			if( dockBuilding == NULL )
+			if( FogOrder_goToEmptySpot( msg, dockBuilding, currentlySelectedGroup ) || dockBuilding == NULL )
 				break;
 
 			// tell the currently selected group to go get repaired
@@ -2085,6 +2066,8 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		case GameMessage::MSG_DO_ATTACK_OBJECT:
 		{
 			Object *enemy = TheGameLogic->findObjectByID( msg->getArgument( 0 )->objectID );
+			if( FogOrder_goToEmptySpot( msg, enemy, currentlySelectedGroup ) )
+				break;
 
 			// Check enemy, as it is possible that he died this frame.
 			if (enemy)
@@ -2096,7 +2079,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 				// message with only the target still means the whole selection. The queue re-enters
 				// here with a group that is already that one unit; a message that arrives on the full
 				// selection has to be narrowed here or it focus-fires.
-				if( msg->getArgumentCount() >= 2 )
+				if( OrderQueue::namesAttacker( msg ) )
 				{
 					const ObjectID attackerID = msg->getArgument( 1 )->objectID;
 					Object *attacker = TheGameLogic->findObjectByID( attackerID );
@@ -2376,66 +2359,6 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 
 		}  // end GameMessage::MSG_QUEUE_UNIT_FOR_GROUP
 
-		//---------------------------------------------------------------------------------------------
-		// An airlift power's load (fork): (Int special power ID, Location, ObjectID source, then Int
-		// template ID, Int count pairs) from its panel.  The arguments came over the network, so their
-		// shape is checked; the power checks the rest from logic state again, the science, the
-		// countdown, the factories and the money, as any other fire of a power does
-		// (OCLSpecialPower::doAirliftOrder).
-		case GameMessage::MSG_DO_AIRLIFT_ORDER:
-		{
-			const Int argCount = msg->getArgumentCount();
-			if( thisPlayer == NULL || argCount < 5 || ( argCount - 3 ) % 2 != 0 || argCount > 3 + 2 * 32
-					|| msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_INTEGER
-					|| msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_LOCATION
-					|| msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_OBJECTID )
-				break;
-
-			const SpecialPowerTemplate *power = TheSpecialPowerStore->findSpecialPowerTemplateByID( msg->getArgument( 0 )->integer );
-			const Coord3D target = msg->getArgument( 1 )->location;
-			Object *source = TheGameLogic->findObjectByID( msg->getArgument( 2 )->objectID );
-			if( power == NULL || source == NULL || source->isEffectivelyDead() || source->getControllingPlayer() != thisPlayer )
-				break;
-			if( power->getRequiredScience() != SCIENCE_INVALID && !thisPlayer->hasScience( power->getRequiredScience() ) )
-				break;
-			OCLSpecialPower *airlift = OCLSpecialPower::findAirlift( source, power );
-			if( airlift == NULL || !TheActionManager->canDoSpecialPowerAtLocation( source, &target, CMD_FROM_PLAYER, power, NULL, 0 ) )
-			{
-				DEBUG_LOG(( "AIRLIFT: frame %u player %d order refused: no airlift, not ready, or no drop at (%.0f,%.0f)\n",
-										getFrame(), thisPlayer->getPlayerIndex(), target.x, target.y ));
-				break;
-			}
-
-			// one line a unit type, in the panel's order; a type named twice adds up
-			OCLSpecialPower::AirliftOrder order;
-			Bool shaped = TRUE;
-			for( Int a = 3; a + 1 < argCount && shaped; a += 2 )
-			{
-				shaped = msg->getArgumentDataType( a ) == ARGUMENTDATATYPE_INTEGER && msg->getArgumentDataType( a + 1 ) == ARGUMENTDATATYPE_INTEGER;
-				const ThingTemplate *thing = shaped ? TheThingFactory->findByTemplateID( msg->getArgument( a )->integer ) : NULL;
-				const Int count = shaped ? msg->getArgument( a + 1 )->integer : 0;
-				shaped = thing != NULL && count > 0 && count <= 1000;
-				if( !shaped )
-					break;
-				OCLSpecialPower::AirliftOrder::iterator same = order.begin();
-				while( same != order.end() && same->thing != thing )
-					++same;
-				if( same != order.end() )
-					same->count = min( same->count + count, 1000 );
-				else
-				{
-					OCLSpecialPower::AirliftLine line;
-					line.thing = thing;
-					line.count = count;
-					order.push_back( line );
-				}
-			}
-			if( shaped )
-				airlift->doAirliftOrder( &target, order );
-			break;
-
-		}  // end GameMessage::MSG_DO_AIRLIFT_ORDER
-
 		//-------------------------------------------------------------------------------------------------
 		case GameMessage::MSG_CANCEL_UNIT_CREATE:
 		{
@@ -2493,7 +2416,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			ProductionUpdateInterface *pu = producer->getProductionUpdateInterface();
 			if( pu == NULL )
 				break;
-			if( on && !TheBuildAssistant->isPossibleToMakeUnit( producer, unit ) )
+			if( on && ( !TheGameLogic->isUnitRepeat() || !TheBuildAssistant->isPossibleToMakeUnit( producer, unit ) ) )
 				break;
 
 			pu->setRepeatUnit( unit, on );
@@ -2861,7 +2784,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 					if (thisPlayer == ThePlayerList->getLocalPlayer())
 					{
 						// tell the user
-						TheInGameUI->message( TheGameText->fetch("GUI:TooManyBeacons") );
+						TheInGameUI->message( "GUI:TooManyBeacons" );
 
 						// play a sound
 						static AudioEventRTS aSound("BeaconPlacementFailed");
@@ -2925,7 +2848,7 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			else
 			{
 				// tell the user
-				TheInGameUI->message( TheGameText->fetch("GUI:BeaconPlacementFailed") );
+				TheInGameUI->message( "GUI:BeaconPlacementFailed" );
 
 				// play a sound
 				static AudioEventRTS aSound("BeaconPlacementFailed");
@@ -2942,8 +2865,14 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 		// machine that does not stay in step.
 		case GameMessage::MSG_PLACE_SIGNAL:
 		{
-			Int kind = msg->getArgument( 1 )->integer;
-			if( kind < 0 || kind >= SIGNAL_KIND_COUNT )
+			if( msg->getArgumentCount() < 2 || msg->getArgumentDataType( 0 ) != ARGUMENTDATATYPE_LOCATION
+					|| msg->getArgumentDataType( 1 ) != ARGUMENTDATATYPE_INTEGER
+					|| ( msg->getArgumentCount() > 2 && msg->getArgumentDataType( 2 ) != ARGUMENTDATATYPE_OBJECTID ) )
+				break;
+			const Coord3D pos = msg->getArgument( 0 )->location;
+			const Int kind = msg->getArgument( 1 )->integer;
+			// a position that is no number passes every bounds test the mark's drawing makes with it
+			if( kind < 0 || kind >= SIGNAL_KIND_COUNT || !std::isfinite( pos.x + pos.y + pos.z ) )
 				break;
 
 			// one a second per player, held here rather than at the key so every machine applies it
@@ -2960,26 +2889,21 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, AIGroup *orderedGroup 
 			if( thisPlayer != localPlayer && !mutualAllies && !localPlayer->isPlayerObserver() )
 				break;
 
-			const SignalLook &look = SIGNAL_LOOKS[ kind ];
-			Coord3D pos = msg->getArgument( 0 )->location;
+			// on my way is drawn on the radar from where the sender's selection stands
+			Coord3D origin = pos;
+			if( kind == SIGNAL_ON_MY_WAY && currentlySelectedGroup != NULL && !currentlySelectedGroup->getCenter( &origin ) )
+				origin = pos;
 
-			// the mark on the ground, no smoke (the owner had the coloured column taken out, 2026-11-29),
-			// gone on the frame the radar's mark dies
-			TheInGameUI->addSignalMark( (SignalKind)kind, pos, clientPlayerColor( thisPlayer ),
+			// a signal put on a unit names it; only the client looks it up, by what its own player can see
+			const ObjectID target = msg->getArgumentCount() > 2 ? msg->getArgument( 2 )->objectID : INVALID_ID;
+			TheInGameUI->addSignalMark( (SignalKind)kind, pos, origin, target, clientPlayerColor( thisPlayer ),
 				getFrame() + (UnsignedInt)( LOGICFRAMES_PER_SECOND * SIGNAL_SECONDS ) );
 
-			// the signal's own mark on the radar, in the sender's colour: its types are borrowed (the
-			// radar tells the three apart by them), and a "defend" is no finished building
-			TheRadar->createPlayerEvent( thisPlayer, &pos, look.radarEvent, SIGNAL_SECONDS, RADAR_MARK_SIGNAL );
+			// The event is what the spacebar jumps to; the mark draws itself.  Never RADAR_EVENT_UNDER_ATTACK:
+			// Radar::tryEvent refuses a real attack warning within ten seconds of one of those.
+			TheRadar->createPlayerEvent( thisPlayer, &pos, RADAR_EVENT_INFORMATION, SIGNAL_SECONDS, RADAR_MARK_SIGNAL );
 
-			UnicodeString announcement;
-			announcement.format( TheGameText->fetch( look.announcementLabel ), thisPlayer->getPlayerDisplayName().str() );
-			TheInGameUI->playerMessage( thisPlayer, announcement );
-
-			static AudioEventRTS signalSound( "BeaconPlaced" );
-			signalSound.setPlayerIndex( thisPlayer->getPlayerIndex() );
-			signalSound.setPosition( &pos );
-			TheAudio->addAudioEvent( &signalSound );
+			TheInGameUI->announceSignal( thisPlayer, (SignalKind)kind, target, pos );
 			break;
 		}
 

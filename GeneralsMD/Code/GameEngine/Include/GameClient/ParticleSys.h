@@ -69,11 +69,6 @@ enum ParticleSystemID : Int
 	INVALID_PARTICLE_SYSTEM_ID = 0
 };
 
-// The manager's master list of live systems.  It lives out here so that a ParticleSystem can hold
-// its own position in it and unlink itself in constant time instead of making the manager scan.
-typedef std::list<ParticleSystem*> ParticleSystemPtrList;
-typedef ParticleSystemPtrList::iterator ParticleSystemPtrListIt;
-
 #define MAX_VOLUME_PARTICLE_DEPTH ( 16 )
 #define DEFAULT_VOLUME_PARTICLE_DEPTH ( 0 )//The Default is not to do the volume thing!
 #define OPTIMUM_VOLUME_PARTICLE_DEPTH ( 6 )
@@ -218,16 +213,33 @@ public:
 
 	/// The cell of its template's flipbook this particle shows now (ParticleSystemTemplate's Flipbook
 	/// fields), counted row by row from the top left; 0 for a card that is not a flipbook.
-	UnsignedInt getFlipbookFrame( void ) const;
-	/// Whether this particle's flipbook frame is drawn flipped left to right (FlipbookMirror).
+	UnsignedInt getFlipbookFrame( void ) const { return getFlipbookMoment().frame; }
+	/// Whether this particle's flipbook frame is drawn flipped left to right (FlipbookMirror, FlipbookSunSide).
 	Bool isFlipbookMirrored( void ) const { return m_flipbookMirrored; }
 
-	/** The flipbook cell for a particle: an atlas of frames cut into variants equal runs, the run it
+	/// Where a flipbook stands: the cell shown, the one it turns into and how far it has turned, 0 to
+	/// under 1.  A run at its last frame turns into itself.
+	struct FlipbookMoment
+	{
+		UnsignedInt	frame;
+		UnsignedInt	next;
+		Real				turned;
+	};
+	FlipbookMoment getFlipbookMoment( void ) const;
+
+	/** The flipbook moment of a particle: an atlas of frames cut into variants equal runs, the run it
 		* picked, the frame it starts on inside that run, its age and lifetime in logic frames, and the
 		* rate in frames a second with the game seconds a logic frame lasts (a rate of 0 plays the run
 		* once over the life).  Pure, so the tests can hold it. */
-	static UnsignedInt flipbookFrameAt( UnsignedInt frames, UnsignedInt variants, UnsignedInt variant, UnsignedInt start,
+	static FlipbookMoment flipbookMomentAt( UnsignedInt frames, UnsignedInt variants, UnsignedInt variant, UnsignedInt start,
 		UnsignedInt age, UnsignedInt lifetime, Real rate, Real secondsPerLogicFrame );
+	static UnsignedInt flipbookFrameAt( UnsignedInt frames, UnsignedInt variants, UnsignedInt variant, UnsignedInt start,
+		UnsignedInt age, UnsignedInt lifetime, Real rate, Real secondsPerLogicFrame )
+	{
+		return flipbookMomentAt( frames, variants, variant, start, age, lifetime, rate, secondsPerLogicFrame ).frame;
+	}
+	/// The renderer's word, once a frame, on which side of the picture the sun stands (FlipbookSunSide).
+	static void noteSunOnRight( Bool onRight ) { m_sunOnRight = onRight; }
 	/// How many frames one run of the atlas holds: frames over variants, the whole atlas for 0 or 1 or too many.
 	static UnsignedInt flipbookRunLength( UnsignedInt frames, UnsignedInt variants );
 
@@ -270,7 +282,8 @@ protected:
 	Bool							m_diesThisUpdate;											///< set on the job pool, read when the dead are removed; never saved
 	UnsignedByte			m_flipbookStart;											///< the flipbook cell it starts on inside its run; drawing only, never saved
 	UnsignedByte			m_flipbookVariant;										///< the run of frames it plays (FlipbookVariants); drawing only, never saved
-	Bool							m_flipbookMirrored;										///< drawn flipped left to right (FlipbookMirror); drawing only, never saved
+	Bool							m_flipbookMirrored;										///< drawn flipped left to right (FlipbookMirror, FlipbookSunSide); drawing only, never saved
+	static Bool				m_sunOnRight;													///< noteSunOnRight's last word
 public:
 	Bool							m_inSystemList;
 	Bool							m_inOverallList;
@@ -417,12 +430,23 @@ extern Bool particleSmokeIsDecorative( const char *name );
  */
 extern Int particleSmokeParticleCap( Int shippedCap, Real thickness );
 
+/**
+ * How bright one of the old soft smoke and dust cards is beside the folded smoke sheet that takes
+ * its place (ParticleSystemTemplate::foldSmoke), or 0 for a texture that is not one of them.
+ */
+extern Real particleSmokeCardBrightness( const char *textureName );
+
 class ParticleSystemInfo : public Snapshot
 {
 
 public:
 
 	ParticleSystemInfo();												///< to set defaults.
+
+	/** EA's heat haze: a card that bends the picture behind it instead of being drawn, marked by a texture
+		* whose name starts with SMUD.  A mod's own copy of that texture carries the mod's prefix.  The
+		* "HeatHaze = Yes" flag is another thing (ParticleSystemTemplate::isHeatHaze). */
+	Bool usesHazeTexture( void ) const;
 
 	// snapshot methods
 	virtual void crc( Xfer *xfer );
@@ -609,6 +633,16 @@ public:
 	Real m_windMotionEndAngleMax;						///< (for ping pong) max angel for angle 2
 	Byte m_windMotionMovingToEndAngle;			///< (for ping pong) TRUE if we're moving "towards" the end angle
 
+	// How the card is cut into frames, beside the card itself so that whatever copies or puts back a
+	// template's look takes both.  Read from the template alone, never saved, client only.
+	UnsignedByte m_flipbookGridLog2;				///< log2 of the flipbook's frames a side, 0 for a plain card
+	UnsignedByte m_flipbookVariants;				///< equal runs of frames, each particle playing one, 1 for the whole atlas
+	Real m_flipbookRate;										///< flipbook frames a second, looping; 0 plays once over the life
+	Bool m_flipbookRandomStart;							///< each particle starts on a random flipbook frame
+	Bool m_flipbookMirror;									///< about half the particles drawn flipped left to right
+	Bool m_flipbookSunSide;									///< the art's lit left side turned to the sun at birth
+	Bool m_softSmoke;												///< keeps EA's soft card, foldSmoke passes it by
+
 };
 
 /**
@@ -647,6 +681,11 @@ public:
 		* ParticleSystemInfo is a protected base, so the manager needs a way in. */
 	void forceSmokeBoost( const SmokeBoost &boost );
 
+	/** Draw a system still on one of the old soft smoke cards with the folded, sun-lit sheet, its colours
+		* scaled by how bright the old card was and nothing else about it changed.  Returns whether it did.
+		* "SoftSmoke = Yes" in the INI keeps the card, for a mist or an aura that should have no folds. */
+	Bool foldSmoke( void );
+
 	/** Classic Graphics: a system only the fork has, reached from data every machine loads, draws nothing. */
 	void emitNothing( void )
 	{
@@ -681,6 +720,10 @@ public:
 		* (W3DParticleSys.cpp, FIRE_LOOK_SAMPLING in ffshader.h).  Drawing only. */
 	Bool isFireLook( void ) const { return m_fireLook; }
 
+	/** "MuzzleFlash = Yes": a gun's flash under FireLook.  The shot has a light of its own, so the
+		* flame gives none to the Firelight option and no heat to the haze. */
+	Bool isMuzzleFlash( void ) const { return m_muzzleFlash; }
+
 	/** "HeatHaze = Yes": the system's particles bend the air behind them under the Heat Haze option,
 		* summed like a missile's exhaust (W3DParticleSys.cpp, m_frameExhausts), whatever its shader or
 		* priority: an afterburner, a hot gun barrel.  An alpha system keyed fully transparent still
@@ -698,7 +741,13 @@ public:
 		* all work inside it.  Frames left over past the last whole run are never shown.
 		* "FlipbookMirror = Yes" draws about half the particles flipped left to right, picked at birth,
 		* and only with a FlipbookGrid: a plain card ignores it.  It mirrors the sorted billboards, which is nearly every smoke, fire and dust system; an
-		* alpha-tested, ground-aligned or volume flipbook, drawn by the point group, is not mirrored. */
+		* alpha-tested, ground-aligned or volume flipbook, drawn by the point group, is not mirrored.
+		* "FlipbookSunSide = Yes" is for art painted with the sun on its left, and flips a particle born
+		* while the sun stands on the right of the picture, so its lit side faces the light.  Such a
+		* system takes no FlipbookMirror and little spin.  Picked at birth and kept, so a turning camera
+		* never flips smoke that is already in the air.
+		* The Direct3D 11 billboards fade each frame into the next (FIRE_LOOK_FLIPBOOK in ffshader.h),
+		* except under FireLook, whose age and seed ride where the next frame would. */
 	/** "Emissive = Yes": an alpha blended system that gives light rather than takes it, a fireball's
 		* body: no glow from nearby fires and lights, and nothing cast into the sun's smoke map, so it
 		* neither shades itself nor darkens the ground under it.  Drawing only. */
@@ -714,6 +763,7 @@ public:
 	Bool isFlipbookRandomStart( void ) const { return m_flipbookRandomStart; }
 	UnsignedInt getFlipbookVariants( void ) const { return m_flipbookVariants; }
 	Bool isFlipbookMirror( void ) const { return m_flipbookMirror; }
+	Bool isFlipbookSunSide( void ) const { return m_flipbookSunSide; }
 
 	// This function was made const because of update modules' module data being all const.
 	ParticleSystem *createSlaveSystem( Bool createSlaves = TRUE ) const ;					///< if returns non-NULL, it is a slave system for use
@@ -741,14 +791,10 @@ protected:
 	Bool											m_explosionDebrisTrail;						///< switched off with the DebrisTrails option (client only)
 	Bool											m_smokeOff;												///< makes no particles: the Smoke option is Off (client only)
 	Bool											m_fireLook;												///< drawn with the Direct3D 11 fire look (client only)
+	Bool											m_muzzleFlash;										///< a FireLook flame that casts no light or heat (client only)
 	Bool											m_heatHaze;												///< bends the air behind it under the Heat Haze option (client only)
 	AsciiString								m_classicLookName;								///< the EA system it draws as under Classic Graphics (client only)
 	Bool											m_emissive;												///< alpha blended but takes no light and casts no smoke shadow (client only)
-	UnsignedByte							m_flipbookGridLog2;								///< log2 of the flipbook's frames a side, 0 for a plain card (client only)
-	Real											m_flipbookRate;										///< flipbook frames a second, looping; 0 plays once over the life (client only)
-	Bool											m_flipbookRandomStart;						///< each particle starts on a random flipbook frame (client only)
-	UnsignedByte							m_flipbookVariants;								///< equal runs of frames, each particle playing one, 1 for the whole atlas (client only)
-	Bool											m_flipbookMirror;									///< about half the particles drawn flipped left to right (client only)
 
 	// This has to be mutable because of the delayed initialization thing in createSlaveSystem
 	mutable const ParticleSystemTemplate *m_slaveTemplate;		///< if non-NULL, use this to create a slave system
@@ -816,6 +862,11 @@ public:
 		* rides on, taken at the sync point: the update then runs inside the overlap window, beside a tick
 		* that moves the object and writes its drawable's transform. */
 	void takeAttachForUpdate( Int localPlayerIndex );
+	/** Stopped, with nothing in the air and nothing to count down: an update of it would only follow what
+		* it rides on.  Every tank holds two such systems for its treads' dust whether it drives or stands. */
+	Bool isIdle( void ) const;
+	/// takeAttachForUpdate left this logic frame's update out
+	Bool isResting( UnsignedInt logicFrame ) const { return m_restFrame == logicFrame; }
 	const Coord3D *getWindOriginOffset( void ) const { return m_attachWindOffsetSet ? &m_attachWindOffset : NULL; }
 	ObjectID getAttachedDrawableObjectForDraw( void ) const { return m_attachedDrawableObjectForDraw; }
 	void updateParticlesMark( void );			///< job-safe: integrate every particle and mark the ones that die
@@ -1023,7 +1074,7 @@ protected:
 
 	Shadow *					m_groundShadow;									///< client-only soft blob on the terrain, never xfered
 	friend class ParticleSystemManager;					///< it hands us our slot in its list and takes it back
-	ParticleSystemPtrListIt	m_managerListIt;					///< where we sit in the manager's master list, so it need not look
+	size_t						m_managerPlace;									///< where we sit in the manager's master list, so it need not look
 
 	UnsignedInt				m_particleCount;								///< current count of particles for this system
 	ParticleSystemID	m_systemID;											///< unique id given to this system from the particle system manager
@@ -1034,6 +1085,7 @@ protected:
 	DrawableID				m_attachedObjectDrawableForDraw;	///< that Object's drawable at the last update, for getStealthFade inside the overlap window
 	// takeAttachForUpdate's, client-only and never xfered
 	UnsignedInt				m_attachTakenFrame;							///< the logic frame it was taken on, 0xFFFFFFFF none
+	UnsignedInt				m_restFrame;										///< the logic frame it last rested through, 0xFFFFFFFF none
 	Bool							m_attachFound;									///< the drawable or object was there
 	Bool							m_attachShrouded;								///< and hidden from the local player
 	Bool							m_attachWindOffsetSet;
@@ -1104,8 +1156,9 @@ class ParticleSystemManager : public SubsystemInterface,
 
 public:
 
-	typedef ParticleSystemPtrList ParticleSystemList;
-	typedef ParticleSystemPtrListIt ParticleSystemListIt;
+	/// every system in the order it was made, NULL where one has gone since closeListGaps.  Walk it by
+	/// index: a system made during the walk joins its end.
+	typedef std::vector<ParticleSystem *> ParticleSystemList;
 	typedef std::hash_map< ParticleSystemID, ParticleSystem *, rts::hash<ParticleSystemID>, rts::equal_to<ParticleSystemID> > ParticleSystemIDMap;
 	typedef std::hash_map<AsciiString, ParticleSystemTemplate *, rts::hash<AsciiString>, rts::equal_to<AsciiString> > TemplateMap;
 
@@ -1138,6 +1191,8 @@ public:
 	Bool isClassicReadingForkSystems( void ) const { return m_classicReadingForkSystems; }	///< ParticleSystemReforged.ini going in under Classic Graphics
 	/// a map.ini is about to write over this template; reset() puts it back
 	void rememberTemplateBeforeMapINI( ParticleSystemTemplate *sysTemplate );
+	/// and has written it: the smoke among them is folded like everybody else's
+	void finishTemplateAfterMapINI( ParticleSystemTemplate *sysTemplate );
 
 	/// given a template, instantiate a particle system
 	ParticleSystem *createParticleSystem( const ParticleSystemTemplate *sysTemplate,
@@ -1227,7 +1282,11 @@ protected:
 
 	ParticleSystemID m_uniqueSystemID;					///< unique system ID to assign to each system created
 
+	/// the update's alone, before its walk: once a quarter of the places are empty, the systems move up in order
+	void closeListGaps( void );
+
 	ParticleSystemList m_allParticleSystemList;
+	size_t m_listGaps = 0;											///< the NULLs in it
 	ParticleSystemIDMap m_allParticleSystemMap;	///< the same systems, by id, so findParticleSystem() is not a scan
 
 	UnsignedInt m_particleCount;
@@ -1247,6 +1306,10 @@ private:
 	TemplateMap m_templateMap;		///< a hash map of all particle system templates
 	Bool m_classicReadingForkSystems = FALSE;
 	std::vector< std::pair<ParticleSystemTemplate *, ParticleSystemInfo> > m_beforeMapOverrides;	///< see reset()
+
+	/// ParticleSystemTemplate::foldSmoke, keeping how a system read before it for a map.ini that edits it
+	Bool foldSmokeOf( ParticleSystemTemplate *sysTemplate );
+	std::map< ParticleSystemTemplate *, ParticleSystemInfo > m_beforeFold;	///< every folded system as its INI wrote it
 };
 
 /// The particle system manager singleton

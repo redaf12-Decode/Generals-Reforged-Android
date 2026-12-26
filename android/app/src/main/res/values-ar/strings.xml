@@ -239,6 +239,11 @@
 
     <!-- الصفحة الرئيسية: زر تشغيل اللعبة هو أول عنصر فيها. -->
     <string name="home_play_title">اللعب</string>
+    <string name="home_launch_options_title">خيارات التشغيل</string>
+    <string name="home_quick_start_label">بدء سريع</string>
+    <string name="home_quick_start_body">تخطّي خريطة الواجهة وحركة النوافذ عند الإقلاع (-quickstart).</string>
+    <string name="home_skip_intro_label">تخطّي فيديوهات البداية</string>
+    <string name="home_skip_intro_body">الانتقال مباشرةً إلى القائمة دون شعار أو فيديو افتتاحي (-nologo).</string>
 
     <!-- صفحة المساعدة: معلومات التطبيق وطريقة اختيار مجلد اللعبة وسجلات الأخطاء. -->
     <string name="help_about_title">حول التطبيق</string>
@@ -386,6 +391,15 @@
     <string name="graphics_resolution_qhd">2560 × 1440 — فائقة 1440p (16:9)</string>
     <string name="graphics_resolution_uhd">3840 × 2160 — فائقة 4K (16:9)</string>
 
+    <string name="graphics_camera_title">مدى الكاميرا</string>
+    <string name="graphics_camera_body" formatted="false">إلى أي مدى يمكنك التصغير والتكبير. «100%» هو المدى الذي تستخدمه اللعبة نفسها، والرقم الأكبر يسمح للكاميرا بأن تبتعد أو تقترب أكثر. تُفتح الخريطة على ارتفاع كاميرا خاص بها ولا يمكن سحب الكاميرا إلى أقرب منه، لذا لا تُغيّر قيمة التصغير تحت 100% شيئًا. تُقرأ عند التشغيل التالي، مثل حجم الرسم.</string>
+    <string name="graphics_camera_zoom_out_label">أقصى تصغير</string>
+    <string name="graphics_camera_zoom_in_label">أقصى تكبير</string>
+    <string name="graphics_camera_percent">%1$d%%</string>
+
+    <string name="help_graphics_camera_title">مدى الكاميرا</string>
+    <string name="help_graphics_camera_body" formatted="false">كان لكل مباراة مدى ثابت للكاميرا: تبتعد عجلة الفأرة إلى 2.9 أضعاف الارتفاع الذي تُفتح به الخريطة وتقترب إلى 1.25 ضعف أقرب ارتفاع تسمح به اللعبة، وتبتعد قرصة اللمس إلى ارتفاع الخريطة نفسه. هذان الصفان يضاعفان تلك الحدود كنسب مئوية من اللعبة في هذا الإصدار. «أقصى تصغير» يحرّك أبعد نقطة، و«أقصى تكبير» يقسم أقرب نقطة، فقيمة 200% هناك تجعل الكاميرا أقرب مرتين مما سمحت به اللعبة. تُقرأ القيمة عند بدء اللعبة مثل حجم الرسم، فتحتفظ المباراة بالمدى الذي بدأت به، ويرى كل لاعب في مباراة جماعية الخريطة نفسها بالحدود نفسها. «100%» هو مدى اللعبة نفسه، وهو ما يفعله المحرك حين لا تصله أي قيمة.</string>
+
     <string name="graphics_tests_title">اختبارات الرسومات</string>
     <string name="graphics_tests_body">يبدأ كل اختبار المحرك المُجمَّع فعليًا، ويرسم إطارًا ويعرضه. لا يغيّر الاختبار المحرك الذي تستخدمه اللعبة.</string>
     <string name="graphics_test_action_vulkan">اختبار Vulkan</string>
@@ -488,4 +502,8 @@
     <string name="online_problem_http">أجاب zerohour.gg بالحالة %1$s.</string>
     <string name="online_problem_bad_response">تعذّرت قراءة جواب zerohour.gg.</string>
     <string name="online_site_failed">لم يستطع أي متصفح فتح الصفحة. ثبّت متصفحًا وحاول مرة أخرى.</string>
+    <string name="update_available_title">تحديث متاح</string>
+    <string name="update_available_version">الإصدار %1$s متاح الآن</string>
+    <string name="update_download">تنزيل التحديث</string>
+    <string name="update_later">لاحقًا</string>
 </resources>

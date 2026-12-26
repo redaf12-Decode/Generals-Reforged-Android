@@ -25,8 +25,9 @@ import java.util.List;
  * are separate arguments rather than part of the option's text, and they are never split, so a path
  * with spaces reaches the engine whole.  A {@code -root} given in {@code args} wins: the stored
  * folder is not appended after it, which keeps one option with one value in front of the native
- * parser.  Last comes the launcher's render size as {@code -xres <width> -yres <height>}, or
- * {@code -xres auto -yres auto} for the panel's own size.
+ * parser.  Last come the launcher's render size as {@code -xres <width> -yres <height>} (or
+ * {@code -xres auto -yres auto} for the panel's own size), the camera's zoom caps, and the Home
+ * page's {@code -quickstart}/{@code -nologo} switches when their checkboxes are on.
  *
  * <p>Pure Java on purpose (no {@code android.*}): {@code Tests/android-storage} runs this on the host.
  */
@@ -48,6 +49,14 @@ public final class LaunchArguments {
     public static final String XRES_OPTION = "-xres";
     public static final String YRES_OPTION = "-yres";
 
+    /**
+     * How far the player's own zoom may reach, as percentages of the game's own limits
+     * ({@code CommandLine.cpp}'s {@code -cameraZoomOut}/{@code -cameraZoomIn}).  Only the launcher's
+     * camera rows set them, and 100% - the game's own - is passed as no switch at all.
+     */
+    public static final String CAMERA_ZOOM_OUT_OPTION = "-cameraZoomOut";
+    public static final String CAMERA_ZOOM_IN_OPTION = "-cameraZoomIn";
+
     /** The service the online client dials, as {@code -online host:port} (CommandLine.cpp). */
     public static final String ONLINE_OPTION = "-online";
 
@@ -66,15 +75,49 @@ public final class LaunchArguments {
      */
     public static final String ONLINE_PASS_OPTION = "-onlinepass";
 
+    /**
+     * The Home page's switches: {@code -quickstart} skips the shell map and window animation, and
+     * {@code -nologo} skips the logo and the opening video ({@code CommandLine.cpp}).  A player's
+     * choice, so each is added only when its checkbox is on.
+     */
+    public static final String QUICK_START_OPTION = "-quickstart";
+    public static final String NO_LOGO_OPTION = "-nologo";
+
     private LaunchArguments() {
     }
 
     /**
      * The arguments for the native entry point: the developer's extras, then the selected folders,
-     * then the chosen render size.
+     * then the chosen render size, then the camera's zoom caps.
      */
     public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath,
             String resolution) {
+        return forEngine(extraArguments, installRootPath, generalsPath, resolution,
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT);
+    }
+
+    /**
+     * {@link #forEngine(String, String, String, String)} with the launcher's camera rows and no
+     * Home-page switches.
+     */
+    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath,
+            String resolution, int cameraZoomOut, int cameraZoomIn) {
+        return forEngine(extraArguments, installRootPath, generalsPath, resolution, cameraZoomOut,
+                cameraZoomIn, false, false);
+    }
+
+    /**
+     * {@link #forEngine(String, String, String, String)} with the launcher's camera rows and the Home
+     * page's two switches.
+     *
+     * <p>{@code -cameraZoomOut <percent> -cameraZoomIn <percent>} scale the game's own zoom limits;
+     * 100% is those limits and is left out, so a player who never opens the rows starts exactly the
+     * command line they started before these existed.  {@code -quickstart} and {@code -nologo} follow
+     * the camera as bare switches, each only when its checkbox is on.  A developer's {@code args} extra
+     * that already names any of these switches wins, as it does for {@code -root}.
+     */
+    public static String[] forEngine(String extraArguments, String installRootPath, String generalsPath,
+            String resolution, int cameraZoomOut, int cameraZoomIn, boolean quickStart, boolean skipIntro) {
         List<String> arguments = new ArrayList<>();
         if (extraArguments != null) {
             String trimmed = extraArguments.trim();
@@ -105,6 +148,27 @@ public final class LaunchArguments {
             arguments.add(automatic ? DisplayResolution.AUTO : Integer.toString(width));
             arguments.add(YRES_OPTION);
             arguments.add(automatic ? DisplayResolution.AUTO : Integer.toString(height));
+        }
+        // The camera's reach follows the size: both are read by the engine before it creates its view,
+        // and both are view settings a running session cannot change.  Left out at 100%, which is the
+        // game's own range, so the default command line is unchanged.
+        final int zoomOut = CameraLimits.normaliseZoomOut(cameraZoomOut);
+        if (!CameraLimits.isDefault(zoomOut) && !containsOption(arguments, CAMERA_ZOOM_OUT_OPTION)) {
+            arguments.add(CAMERA_ZOOM_OUT_OPTION);
+            arguments.add(Integer.toString(zoomOut));
+        }
+        final int zoomIn = CameraLimits.normaliseZoomIn(cameraZoomIn);
+        if (!CameraLimits.isDefault(zoomIn) && !containsOption(arguments, CAMERA_ZOOM_IN_OPTION)) {
+            arguments.add(CAMERA_ZOOM_IN_OPTION);
+            arguments.add(Integer.toString(zoomIn));
+        }
+        // The Home page's checkboxes are bare switches read at start-up.  Left out when off, so the
+        // default command line is unchanged; a developer's extra that already names one wins.
+        if (quickStart && !containsOption(arguments, QUICK_START_OPTION)) {
+            arguments.add(QUICK_START_OPTION);
+        }
+        if (skipIntro && !containsOption(arguments, NO_LOGO_OPTION)) {
+            arguments.add(NO_LOGO_OPTION);
         }
         return arguments.toArray(new String[0]);
     }

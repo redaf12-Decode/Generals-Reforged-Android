@@ -291,6 +291,11 @@
 
     <!-- The Home page. The launch action is the first thing on it. -->
     <string name="home_play_title">Play</string>
+    <string name="home_launch_options_title">Launch options</string>
+    <string name="home_quick_start_label">Quick start</string>
+    <string name="home_quick_start_body">Skip the shell map and window animation (-quickstart).</string>
+    <string name="home_skip_intro_label">Skip intro videos</string>
+    <string name="home_skip_intro_body">Go straight to the menu, with no logo and no opening video (-nologo).</string>
 
     <!-- The Help page: the application's own information, how the game folder is chosen, and the
          error logs. The system requirements moved to the Advanced options page. -->
@@ -445,6 +450,15 @@
     <string name="graphics_resolution_qhd">2560 × 1440 — QHD / 1440p (16:9)</string>
     <string name="graphics_resolution_uhd">3840 × 2160 — Ultra HD / 4K (16:9)</string>
 
+    <string name="graphics_camera_title">Camera zoom</string>
+    <string name="graphics_camera_body" formatted="false">How far you may zoom out and in. 100% is the range the game uses itself, and a larger number lets the camera travel further. A map opens at its own camera height and the camera can never be pulled in below it, so a zoom-out value under 100% changes nothing. Read at the next start, like the render size.</string>
+    <string name="graphics_camera_zoom_out_label">Zoom out</string>
+    <string name="graphics_camera_zoom_in_label">Zoom in</string>
+    <string name="graphics_camera_percent">%1$d%%</string>
+
+    <string name="help_graphics_camera_title">Camera zoom</string>
+    <string name="help_graphics_camera_body" formatted="false">Every match had one fixed range for the camera: the wheel went out to 2.9 times the height the map opens at and in to 1.25 times the closest height the game allows, and the touch pinch went out to the height of the map itself. These two rows scale those limits as percentages of the game in this build. Zoom out moves the furthest point; zoom in divides the closest one, so 200% there brings the camera twice as close as the game allowed. The value is read when the game starts, as the render size is, so a match keeps the range it began with and every player in a multiplayer game sees the same map with the same limits. 100% is the range of the game itself, which is what the engine does when no setting reaches it.</string>
+
     <string name="graphics_tests_title">Graphics tests</string>
     <string name="graphics_tests_body">Each test starts the compiled backend for real, draws a frame and presents it. A test never changes the backend the game uses.</string>
     <string name="graphics_test_action_vulkan">Test Vulkan</string>
@@ -548,4 +562,9 @@
     <string name="online_problem_http">zerohour.gg answered %1$s.</string>
     <string name="online_problem_bad_response">zerohour.gg\'s answer could not be read.</string>
     <string name="online_site_failed">No browser could open the page. Install a browser and try again.</string>
+    <!-- The update check: one release file, read when the launcher opens. -->
+    <string name="update_available_title">Update available</string>
+    <string name="update_available_version">Version %1$s is available</string>
+    <string name="update_download">Download update</string>
+    <string name="update_later">Later</string>
 </resources>

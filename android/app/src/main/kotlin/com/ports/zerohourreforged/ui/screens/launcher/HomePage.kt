@@ -18,13 +18,24 @@
 
 package com.ports.zerohourreforged.ui.screens.launcher
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.ui.components.DeterminateProgress
@@ -34,6 +45,8 @@ import com.ports.zerohourreforged.ui.components.PrimaryActionButton
 import com.ports.zerohourreforged.ui.components.SectionContainer
 import com.ports.zerohourreforged.ui.components.StatusCard
 import com.ports.zerohourreforged.ui.components.StatusTone
+import com.ports.zerohourreforged.ui.theme.spacing
+import com.ports.zerohourreforged.update.UpdateManifest
 
 /**
  * The launcher's Home page: start the game, then the folder it starts from.
@@ -59,6 +72,15 @@ import com.ports.zerohourreforged.ui.components.StatusTone
  *   Zero Hour; only offered while [LauncherUiState.canPickGenerals].
  * @param onClearFolder asks to forget the remembered folder; only offered while
  *   [LauncherUiState.canClear].
+ * @param update the published release, or null when this APK is the newest one.  It is drawn under
+ *   the play action: a newer build is news, not a gate, and the page keeps its order.
+ * @param onUpdateDownload opens the published release's download address.
+ * @param quickStart whether the game is started with {@code -quickstart} (no shell map or window
+ *   animation).
+ * @param skipIntro whether the game is started with {@code -nologo} (straight to the menu, no logo
+ *   or opening video).
+ * @param onQuickStartChange the Quick start checkbox was flipped; the host persists it.
+ * @param onSkipIntroChange the Skip intro videos checkbox was flipped; the host persists it.
  */
 @Composable
 internal fun ColumnScope.HomePage(
@@ -67,6 +89,12 @@ internal fun ColumnScope.HomePage(
     onSelectGeneralsFolder: () -> Unit,
     onLaunchGame: () -> Unit,
     onClearFolder: () -> Unit,
+    update: UpdateManifest? = null,
+    onUpdateDownload: (String) -> Unit = {},
+    quickStart: Boolean = false,
+    skipIntro: Boolean = false,
+    onQuickStartChange: (Boolean) -> Unit = {},
+    onSkipIntroChange: (Boolean) -> Unit = {},
 ) {
     SectionContainer(title = stringResource(R.string.home_play_title)) {
         PrimaryActionButton(
@@ -93,6 +121,26 @@ internal fun ColumnScope.HomePage(
         }
     }
 
+    // Directly under the play action: what the next start will add to the engine's command line.
+    SectionContainer(title = stringResource(R.string.home_launch_options_title)) {
+        LaunchOptionCheckbox(
+            title = stringResource(R.string.home_quick_start_label),
+            body = stringResource(R.string.home_quick_start_body),
+            checked = quickStart,
+            onCheckedChange = onQuickStartChange,
+        )
+        LaunchOptionCheckbox(
+            title = stringResource(R.string.home_skip_intro_label),
+            body = stringResource(R.string.home_skip_intro_body),
+            checked = skipIntro,
+            onCheckedChange = onSkipIntroChange,
+        )
+    }
+
+    if (update != null) {
+        UpdateBanner(manifest = update, onDownload = onUpdateDownload)
+    }
+
     // Before the folder card: a test build's limitation is not something the player can fix by
     // picking another folder, and it must be read before the Play button is pressed.
     if (state.testBuild) {
@@ -117,6 +165,39 @@ internal fun ColumnScope.HomePage(
         title = state.headline,
         detail = state.detail.takeIf { it.isNotEmpty() },
     )
+}
+
+/**
+ * One launch switch: a checkbox, its name, and the engine switch it adds.
+ *
+ * <p>The whole row toggles it, so the tap target is the row rather than the box, and the checkbox is
+ * drawn without its own click handler so the row stays the single control.
+ */
+@Composable
+private fun LaunchOptionCheckbox(
+    title: String,
+    body: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+            .padding(vertical = MaterialTheme.spacing.small),
+        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = null)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 /** The launch action is taller than a normal button so it dominates the page it opens. */

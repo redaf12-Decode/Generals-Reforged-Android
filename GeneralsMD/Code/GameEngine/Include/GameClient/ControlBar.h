@@ -68,6 +68,7 @@ class AudioEventRTS;
 class ControlBarSchemeManager;
 class UpgradeTemplate;
 class ProductionUpdateInterface;
+class ProductionEntry;
 class GameWindowTransitionsHandler;
 class DisplayString;
 struct HudLayoutRects;
@@ -437,9 +438,9 @@ private:
 //-------------------------------------------------------------------------------------------------
 //
 // How many units one click on a build button queues, and how many a right-click takes back out.
-// Shift is five, control is twenty, the two together mean "as many as will go" - the queue is nine
-// deep by default and the batch loop stops on its own at a full queue or an empty bank, so the
-// third rung fills every selected factory and spends whatever is left.
+// Shift is five, control is twenty, the two together mean "as many as will go" - the queue is a
+// hundred deep by default and the batch loop stops on its own at a full queue or an empty bank, so
+// the third rung fills every selected factory and spends whatever is left.
 //
 enum { SHIFT_BUILD_QUEUE_COUNT = 5 };
 enum { CTRL_BUILD_QUEUE_COUNT = 20 };
@@ -448,9 +449,14 @@ enum { CTRL_SHIFT_BUILD_QUEUE_COUNT = 100 };
 // the count the modifiers currently held ask for; 1 with nothing held
 Int getBuildBatchCount( void );
 
-// how deep a producer's queue may go from the bar: its own MaxQueueEntries, and no deeper than
-// the nine queue buttons that show it
+// how deep a producer's queue may go from the bar: its own MaxQueueEntries
 UnsignedInt getQueueCap( const ProductionUpdateInterface *pu );
+
+// The build queue in runs, one cell a run: entries in a row of one kind (the unit's template, or the
+// upgrade's) share a cell, at most MOST_PER_QUEUE_CELL to a cell (the owner's, 2026-12-21). Eight A,
+// four B, two A is three runs, 8 4 2; four more A join the last, 8 4 6; twelve A alone is 10 2.
+enum { MOST_PER_QUEUE_CELL = 10 };
+std::vector< Int > ControlBar_queueRuns( const std::vector< const void * > &kinds );
 
 enum { MAX_COMMANDS_PER_SET = 18 };  // user interface max is 14 (but internally it's 18 for script only buttons!)
 
@@ -526,6 +532,30 @@ Int ControlBar_commandGroup( const class CommandButton *command );
 	* abilities along Q, or along A under a set's production.  A row fills left to right in slot order;
 	* what does not fit goes on in the next row down with room, then in the rows above. */
 Bool ControlBar_commandPlaces( const Int *types, const Int *groups, const Int *pinned, Int count, Int *places );
+
+/** The Classic bar's grid: seven columns of two, or nine for a mod drawn for ControlBar Pro's eighteen
+	* (Contra's edit, Hojjat's).  The wide plate is the narrow one cut at two places and opened one
+	* column at each cut (Tools/wide_command_bar.py), all in the 1920 wide design the painting is drawn at. */
+enum
+{
+	COMMAND_GRID_NARROW_SLOTS = 14,		///< ButtonCommand01 to 14, the bar every set of Zero Hour's fits
+	COMMAND_GRID_WIDE_STEP = 92,			///< one column of two cells
+	COMMAND_GRID_WIDE_LEFT_CUT = 708,	///< left of this moves one column left
+	COMMAND_GRID_WIDE_RIGHT_CUT = 1252,	///< from this on moves one column right
+	COMMAND_GRID_WIDE_BAND_LO = 440,	///< the middle piece the cuts apply to; the radar and the selection stay
+	COMMAND_GRID_WIDE_BAND_HI = 1476,
+	COMMAND_GRID_DESIGN_WIDTH = 1920
+};
+
+/** TRUE when one command set, `types` its slots' command types (GUI_COMMAND_NONE for an empty or
+	* script only slot), shows more buttons than the fourteen-window grid has.  A promotion screen's set,
+	* the only one of Zero Hour's with a slot past 14, is laid out on its own screen and never counts. */
+Bool ControlBar_needsWideCommandGrid( const Int *types, Int count );
+
+/** Where the wide plate puts a scheme window of the middle piece that the narrow plate puts at ul..lr,
+	* in a scheme authored `designWidth` wide: wholly left of the left cut one column left, wholly
+	* right of the right cut one column right, across both cuts one column longer at each end. */
+void ControlBar_widenSchemeRect( Int designWidth, ICoord2D *ul, ICoord2D *lr );
 
 /** A command tab's scroll: 'count' units on a grid of 'cells' in columns of 'rows'.  A list that fits
 	* takes every cell and never scrolls; one that does not gives two cells to the arrows when 'arrows'
@@ -912,6 +942,10 @@ public:
 	};
 	PressOutcome peekCommandButtonPress( Int index, GameWindow **button );
 	PressOutcome peekSpecialPowerShortcutPress( Int index, GameWindow **button );
+	/// the shortcut button in slot i when it is up and carries a power, else NULL (the touch HUD reads it)
+	GameWindow *getShownPowerShortcut( Int i ) const;
+	/// presses a shortcut cell as its own click (the touch HUD's fan)
+	void firePowerCell( GameWindow *cell );
 
 	/** Where a tray key lands: a slot index, or one of these two.  resolveTrayPress is the whole
 		decision and touches no window, so the tests can hold every row of it; the press and the peek
@@ -932,6 +966,8 @@ public:
 		screen (x, y) on one of those type tiles keeps only that type selected, and
 		with shift drops that type from the selection; FALSE when (x, y) is on no tile */
 	Bool clickMultiSelectTile( Int x, Int y );
+	/// the type tile shown at screen (x, y), its group index, or -1
+	Int multiSelectTileAt( Int x, Int y ) const;
 
 	/** how long a half-finished two key press waits for its second key, the powers tray's row and
 		the promotion screen's marked column */
@@ -971,30 +1007,31 @@ public:
 	void hidePurchaseScience( void );
 	void togglePurchaseScience( void );
 	Bool isPurchaseScienceVisible( void );
-	/// a press on one of the promotion window's talent plates: buys that card when logic says it can be
-	/// bought; FALSE when the window is no talent plate
+	/// a press on one of the promotion window's talent cells: buys that card when logic says it can be
+	/// bought; FALSE when the window is no talent cell
 	Bool purchaseTalent( GameWindow *control );
-	/// one step of the promotion window's opening fade (WINFADE, GenExpFade): both panels, the tree and
+	/// one step of the promotion window's opening fade (WINFADE, GenExpFade): the powers, the talents and
 	/// the cameos as they will stand, at that alpha; FALSE when the window is not the promotion window
 	Bool drawFadingPurchaseScience( GameWindow *window, Int alpha );
 
-	/** What the promotion window's talent half draws, read off the watched player outside the render
+	/** What the promotion window's talent strip draws, read off the watched player outside the render
 		* window (ControlBar::update's logic latch and populateTalents), so the draw, which runs while the
 		* logic tick may be adding sciences, never touches a Player. */
 	enum { TALENT_VIEW_ROWS = TALENT_SCIENCE_COUNT / 2 };
 	struct TalentView
 	{
 		Bool taken;															///< FALSE until a player has been read
-		Bool hasTree;														///< the general has TalentSciences; without them nothing lights and no hint shows
+		Bool hasTree;														///< the general has TalentSciences; without them the window has no strip
 		Int rank;
 		Int state[ TALENT_SCIENCE_COUNT ];				///< 0 locked, 1 waiting, 2 picked, 3 rejected
 		Int rowState[ TALENT_VIEW_ROWS ];					///< the node: locked, waiting or picked
 		UnicodeString name[ TALENT_SCIENCE_COUNT ];
-		UnicodeString shortLine[ TALENT_SCIENCE_COUNT ];		///< SCIENCE:<card>Short, the gist under the name; empty where no language has one
+		UnicodeString shortLine[ TALENT_SCIENCE_COUNT ];		///< SCIENCE:<card>Short, the gist beside the name; empty where no language has one
 		UnicodeString numeral[ TALENT_VIEW_ROWS ];
-		UnicodeString caption, waitingLine, hint, rankLabel, rankText;
+		UnicodeString caption;
 	};
 	const TalentView &getTalentView( void ) const { return m_talentView; }
+	Bool isTalentPanelShown( void ) const { return m_talentPanelShown; }
 
 	void showSpecialPowerShortcut( void );
 	void hideSpecialPowerShortcut( void );
@@ -1071,8 +1108,6 @@ public:
 	void drawSpecialPowerShortcutMultiplierText();
 	/// `win`'s gold number: how many of `command`'s superweapons are ready, from two up, as retail showed it
 	void setShortcutReadyCount( GameWindow *win, const CommandButton *command ) const;
-	/// the sidebar's General key, shown only while there are points or a talent to spend (ControlBarSidebarLayout.cpp)
-	void updateSidebarGeneralKey( void );
 
 	Bool hasAnyShortcutSelection() const;
 
@@ -1105,16 +1140,12 @@ public:
 		* set - because it remembers both the authored rectangle and the one it last handed out. */
 	void layoutPanels( void );
 
-	/** TRUE while the bar stands as the Red Alert style sidebar (HudLayout 1, docs/plans/HUD-SIDEBAR-LAYOUT.md):
-		* what layoutPanels last laid out, so everything asking agrees with what is on screen.  An observer,
-		* a replay and a defeated player get the Classic bar whatever the option says. */
-	Bool isSidebarLayout( void ) const { return m_sidebarLayout; }
-
-	/** Every rectangle of the interface on this screen for the layout the bar stands in now and the
-		* HudWidth option: HudLayoutForScreen (GameClient/Display.h).  Under Classic only the area is set. */
+	/** The interface's area on this screen for the HudWidth option: HudLayoutForScreen
+		* (GameClient/Display.h). */
 	void getHudLayoutRects( HudLayoutRects *out ) const;
 
 	static void startStructurePlacement( const CommandButton *button, Object *builder, Drawable *source = NULL );	///< a structure on the cursor for builder (source: its drawable when NULL), refused with the bar's message on no money, full queue or cap
+	void evacuateSelection( Bool isAltHeld );		///< the Evacuate button or key: ask a transport where to unload, or empty the selection where it stands
 
 	/// Whether command set slot `slot` has a window on this bar, for what lays a set out without an object.
 	Bool hasCommandWindow( Int slot ) const { return m_commandWindows[ slot ] != NULL; }
@@ -1202,8 +1233,9 @@ protected:
 	void populatePurchaseScience(Player* player);
 	/// one rank's section of the promotion screen: slot i of the command set goes on windows[i]
 	void populatePurchaseScienceRank( Player *player, const CommandSet *commandSet, GameWindow **windows, Int windowCount );
-	void initTalentWindows( GameWindow *root );		///< widen the promotion window and put the talent plates on it
-	void populateTalents( Player *player );					///< the plates' presses and tooltips for that player's general
+	void initTalentWindows( GameWindow *root );		///< widen the promotion window by the talent strip and put its cells on it
+	void showTalentPanel( Bool shown );							///< the powers with the talent strip, or alone
+	void populateTalents( Player *player );					///< the cells' presses and tooltips for that player's general
 	void populateCommand( Object *obj );
 	void populateMultiSelect( void );
 	void populateMultiSelectUnitList( void );
@@ -1241,18 +1273,6 @@ public:
 
 	/// getCommandAvailability for a button on no bar window: the group panel's build tray (GroupPanel.cpp)
 	CommandAvailability getButtonAvailability( const CommandButton *command, Object *obj ) const { return getCommandAvailability( command, obj, NULL ); }
-
-	/// The general's power shortcut window `i` while the powers tray shows it, else NULL: what the
-	/// player owns and may fire, his bought powers and his superweapons, captured ones too
-	/// (populateSpecialPowerShortcut).  The sidebar's powers tab lists the same buttons.
-	GameWindow *getShownPowerShortcut( Int i ) const;
-
-	/// The sidebar's power cell `cell`, carrying one of those buttons: its availability, with the
-	/// recharge clock drawn on it as the tray's own button gets it
-	CommandAvailability getPowerCellAvailability( const CommandButton *command, Object *holder, GameWindow *cell ) const { return getCommandAvailability( command, holder, cell ); }
-
-	/// A press on that cell: the tray button's own processing, which finds the holder itself
-	void firePowerCell( GameWindow *cell );
 
 protected:
 	/** The same question asked of a whole multi-selection: a command one of the selected buildings
@@ -1374,21 +1394,6 @@ public:
 	Bool pressCommandTabArrow( GameWindow *win );	///< a click on a page arrow scrolls a column: TRUE, else FALSE
 	Bool isCommandTabArrow( const GameWindow *win ) const;	///< 'win' is a page arrow now
 protected:
-	/// the smoke signal keys on the radar's top edge (ControlBarCommand.cpp), in the scheme's seats;
-	/// a scheme naming none has none.  Every client frame: where they stand, enabled or not, armed
-	void updateSignalKeys( void );
-	GameWindow *m_signalParent;										///< the keys' plate window, checked against the window manager before use
-	Bool m_signalPlateShown;											///< the plate stands on screen now, at m_signalPlateRect
-	IRegion2D m_signalPlateRect;									///< the plate as placed, screen pixels, a grown radar's lift included
-	Int m_signalPlateFoot;												///< the plate's foot as the painting maps it, before any lift: the ledge
-	enum { SIGNAL_KEYS = 3 };											///< InGameUI.h's SIGNAL_KIND_COUNT, in SignalKind order
-	GameWindow *m_signalKeys[ SIGNAL_KEYS ];
-public:
-	/// a signal key's press: arm that smoke signal, or disarm it when it is the one armed
-	void pressSignalKey( Int kind );
-	/// the signal keys' plate where it stands now, FALSE while it is not on screen
-	Bool getSignalPlateRect( IRegion2D *rect ) const { if( !m_signalPlateShown ) return FALSE; *rect = m_signalPlateRect; return TRUE; }
-protected:
 	Int m_commandTabArrowSlot[ 2 ];								///< the cells that are the next and previous arrows now, -1 for none
 	enum { TAB_ARROW_DRAW_STATES = 7 };
 	const Image *m_commandTabArrowSaved[ 2 ][ 3 ][ TAB_ARROW_DRAW_STATES ];	///< what each arrow's cell wore before: enabled, hilite and disabled draw data
@@ -1410,17 +1415,12 @@ protected:
 	ICoord2D m_panelOrigin;													///< where the frame was put, so the plates can follow it
 	Bool m_UIDirty;																///< the context UI must be re-evaluated
 
-	// the sidebar layout (ControlBarSidebarLayout.cpp)
-	Bool wantsSidebarLayout( void ) const;				///< the option asks for it and this seat may have it
-	void layoutSidebar( void );										///< layoutPanels' second half under the sidebar, after the Classic pass
-	void hideForSidebar( GameWindow *window );		///< hide a window the sidebar has no place for, remembered for Classic
-	void restoreClassicWindows( void );						///< what hideForSidebar and layoutSidebar changed, put back
-	void updateSelectionCardReadout( void );			///< the card's name, rank and health, copied for its draw (ControlBar::update)
-	void arrangeStripByRole( void );							///< the strip's buttons by role: own left, Attack Stop Guard right, the container's before them
-	Bool m_sidebarLayout;													///< see isSidebarLayout
-	std::vector< GameWindow * > m_sidebarHidden;	///< windows layoutSidebar (and layoutKeyGrid) hid that were showing
-	Bool m_sidebarBlockSaved;											///< the strip blocker's enabled state below was saved
-	Bool m_sidebarBlockEnabled;										///< ...and what it was under Classic
+	// what Key Grid lays out with (ControlBarLayout.cpp)
+	void hideForLayout( GameWindow *window );			///< hide a window the layout has no place for, remembered for Classic
+	void restoreClassicWindows( void );						///< what hideForLayout and the layouts changed, put back
+	std::vector< GameWindow * > m_layoutHidden;		///< windows layoutKeyGrid hid that were showing
+	Bool m_blockerSaved;													///< the production blocker's enabled state below was saved
+	Bool m_blockerEnabled;												///< ...and what it was under Classic
 
 	// the Key Grid layout (ControlBarKeyGrid.cpp, HUD_LAYOUT_GRID)
 	Bool wantsKeyGridLayout( void ) const;				///< the option asks for it and this seat may have it
@@ -1429,6 +1429,7 @@ protected:
 	void updateKeyGridSwitch( void );							///< the squad tray switch on the spine: shown with a squad's tray
 	Bool getKeyGridPlaces( Int *places ) const;		///< getCommandPlaces under Key Grid (ControlBar_keyGridPlaces)
 	Bool m_keyGridLayout;													///< see isKeyGridLayout
+	Bool m_commandGridWide;												///< see isCommandGridWide
 	Bool m_keyGridTrayView;												///< the deck shows the chosen squad's build tray, not the commands
 	GameWindow *m_keyGridSwitchParent;						///< the switch's window, checked against the window manager before use
 	// getKeyGridPlaces' last answer and what it was worked out from: each slot's shown command and the
@@ -1443,13 +1444,17 @@ public:
 	/// a command window under Key Grid's squad tray while the tray shows: its letter presses nothing (HotKey.cpp)
 	Bool keyGridTrayCovers( const GameWindow *win ) const;
 	Bool isKeyGridLayout( void ) const { return m_keyGridLayout; }
+	/** TRUE when a loaded command set needs all eighteen command windows under the Classic layout (a
+		* mod's): the grid is then nine columns, one more at each end of the plate, and the scheme draws
+		* its painting's NoTabsWide copy.  Fixed when the windows are looked up. */
+	Bool isCommandGridWide( void ) const { return m_commandGridWide; }
 	void getKeyGridRects( KeyGridRects *out ) const;	///< KeyGridLayoutForScreen for this screen, HUD width and map
 	Bool getKeyGridCells( IRegion2D *cells ) const;	///< the deck's eighteen cells where they stand now; FALSE off Key Grid
 	Bool keyGridTrayView( void ) const;							///< the deck shows the chosen squad's build tray now
 	void toggleKeyGridTray( void );								///< the switch and its key: the squad's tray or the commands
 	void drawKeyGridConsole( void );								///< the console's art under the windows (ControlBarSchemeManager::drawPainting)
 	void drawKeyGridEmptyKey( Int place, const IRegion2D &cell, Bool live ) const;	///< an empty place: KeyEmpty and its letter dim
-	WideChar keyGridLetter( const GameWindow *win ) const;	///< Key Grid's letter on a command window, 0 for none
+	UnicodeString keyGridLabel( const GameWindow *win ) const;	///< Key Grid's key on a command window, empty for none
 protected:
 
 	ControlBarSchemeManager *m_controlBarSchemeManager;		///< The Scheme singleton
@@ -1479,8 +1484,9 @@ protected:
 	GameWindow *m_sciencePurchaseWindowsRank1[ MAX_PURCHASE_SCIENCE_RANK_1 ];			///< command window controls for easy access
 	GameWindow *m_sciencePurchaseWindowsRank3[ MAX_PURCHASE_SCIENCE_RANK_3 ];			///< command window controls for easy access
 	GameWindow *m_sciencePurchaseWindowsRank8[ MAX_PURCHASE_SCIENCE_RANK_8 ];			///< command window controls for easy access
-	GameWindow *m_talentWindows[ TALENT_SCIENCE_COUNT ];		///< the promotion window's talent plates, 6A 6B .. 10A 10B
+	GameWindow *m_talentWindows[ TALENT_SCIENCE_COUNT ];		///< the promotion window's talent cells, 6A 6B .. 10A 10B
 	TalentView m_talentView;																///< see getTalentView
+	Bool m_talentPanelShown;																///< see showTalentPanel
 	Int m_talentPendingRow;																	///< a row whose purchase is on its way to logic, -1 none
 	UnsignedInt m_talentPendingFrame;												///< the logic frame it was sent on
 	GameWindow *m_specialPowerShortcutButtons[ MAX_SPECIAL_POWER_SHORTCUTS ];
@@ -1628,10 +1634,11 @@ public:
 	/// the same with the prices and figures counted for player rather than the local one
 	void populateBuildTooltipLayout( const CommandButton *commandButton, GameWindow *tooltipWin, Player *player );
 	void repopulateBuildTooltipLayout( void );
-	/// where the popup lives, so -uidrill can read the rectangle it landed in.  The tooltip stands on
-	/// the radar's frame, so it goes wherever the bar's windows went
+	/// where the popup lives, so -uidrill can read the rectangle it landed in.  The card stands over the
+	/// bar or beside its button, so it goes wherever the bar's windows went
 	WindowLayout *getBuildTooltipLayout( void ) { return m_buildToolTipLayout; }
 private:
+	void placeBuildTooltip( GameWindow *anchor, const ICoord2D &size );
 
 
 	// Command Bar button border bars stuff
@@ -1785,26 +1792,42 @@ extern void ControlBarLayoutUniform( GameWindow *root, Real anchorFracX, Real an
 //-------------------------------------------------------------------------------------------------
 extern Int ControlBar_secondsFromFrames( Real frames );
 extern Int ControlBar_secondsFromFramesAt( Real frames, Int logicFps );	///< ...at a rate you name
+extern Int ControlBar_productionSecondsLeft( const ProductionEntry *entry, Player *owner );	///< a queue entry's seconds left, as the production list counts them
 
 //-------------------------------------------------------------------------------------------------
-/** What the build card's draw (W3DCommandBarHelpPopupDraw) puts beside the .wnd's texts: the price and
-	* build time at the header's right, then a row of figure cells, each an icon and its value.  Filled by
-	* ControlBar::populateBuildTooltipLayout. */
+// What Key Grid lays out with (ControlBarLayout.cpp, ControlBarKeyGrid.cpp)
 //-------------------------------------------------------------------------------------------------
-struct BuildTooltipFigures
+/** A Classic pane (the construction timer, the beacon, the portrait) onto `to`, what it holds scaled
+	* with it at one scale, through placeWindowAt. */
+void ControlBar_fitWindowTree( ControlBar *bar, GameWindow *window, const IRegion2D &to );
+
+/** The power bar stood on end (W3DPowerDrawV); restoreClassicWindows lays it down again. */
+void ControlBar_standPowerOnEnd( GameWindow *power );
+
+/** Key Grid's shelf keys back in the scheme's own art (ControlBarKeyGrid.cpp); restoreClassicWindows. */
+void ControlBar_restoreKeyGridKeys( void );
+
+/// the builder whose bar offers `thing` now: the stand-in first, then the local player's own (the
+/// touch HUD's İNŞA places a structure with nobody selected)
+Object *Sidebar_builderFor( const ThingTemplate *thing );
+
+/** The vertical power rail's state (W3DPowerDrawV). */
+enum PowerRailState
 {
-	enum { MAX_CELLS = 7 };
-	/// a card with no figures wears the short top row (<prefix>TipHead*, 38 high at 1080) and its
-	/// description starts here (the generator's TIP_TEXT_HEAD)
-	enum { HEAD_HEIGHT = 36 };
-	UnicodeString cost;									///< empty when there is nothing to pay
-	Bool costIsMoney;										///< the money icon goes before it; a science's points go without
-	UnicodeString time;									///< empty for none
-	Int cellCount;											///< 0: no row, and the description moves up into it
-	Int cellIcon[ MAX_CELLS ];					///< ControlBarTooltipImages::ICON_*
-	UnicodeString cellValue[ MAX_CELLS ];
+	POWER_RAIL_GREEN,		///< room to spare
+	POWER_RAIL_YELLOW,	///< consumption within `yellowRange` of production, as the Classic bar's yellow
+	POWER_RAIL_RED,			///< consumption over production: brownout
+
+	POWER_RAIL_STATES
 };
-extern const BuildTooltipFigures& ControlBarBuildTooltipFigures( void );
+
+/** Pure: the rail's state for `production` and `consumption`; nothing used is green. */
+Int PowerRail_state( Int production, Int consumption, Int yellowRange );
+
+/** Pure: how many of the rail's `blocks` `amount` lights, on the one linear scale the rail draws
+	* production and consumption on: its top a quarter over the larger of the two, so that one stands at
+	* four fifths of the rail.  Anything above nothing lights at least one block; none when both are 0. */
+Int PowerRail_blocks( Int amount, Int production, Int consumption, Int blocks );
 
 #endif  // end __CONTROLBAR_H_
 

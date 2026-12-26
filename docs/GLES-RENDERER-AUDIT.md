@@ -630,3 +630,69 @@ is rare and is always the reason a draw is refused.
 `run_gles_validation_test.sh` (310) and the rest of the `run_gles_*` host scripts pass; the four that
 need `glslangValidator` still report it missing in this container. A device run is needed to confirm
 that the two `0x0500` lines are gone and that `draws refused` stays at zero.
+
+## 19. Fog, fog of war and lighting follow the Vulkan reference
+
+Three GLES-only divergences from the shared Vulkan/D3D11 path were corrected. None touches the
+terrain atlas, the terrain draw window, the streaming ring or the readback paths from sections
+14-18.
+
+* **Vertex fog never appeared.** The GLES generator used `-viewPosition.z` as the fog depth; D3D9's
+  camera-space z is positive in front of the eye, the sign `ffvertex.cpp` uses. The negative value
+  made a linear or exponential factor greater than one, which saturated to "no fog". The generator
+  now uses `viewPosition.z`; range fog still uses `length(viewPosition.xyz)`.
+* **Fog of war could be dropped by a one-ULP depth difference.** The shroud pass compares depth
+  with `D3DCMP_EQUAL`. GLES draws the terrain through an engine vertex program and the shroud
+  through the fixed-function one, so the two depths need not be bit-identical; the shroud then
+  failed the equal test and the unexplored ground stayed visible. `W3DShaderManager` now asks
+  `shroudDepthCompare()`: `LESSEQUAL` on the GLES renderer only, `EQUAL` on D3D9 and Vulkan.
+  `LEQUAL` still rejects anything in front of the ground.
+* **Lighting normals had the transformed length.** The GLES lighting loop used the inverse-
+  transpose normal as-is unless `D3DRS_NORMALIZENORMALS` was on; the shared Vulkan reference
+  always normalizes it. A scaled mesh was therefore brighter or darker on GLES than on Vulkan.
+  The normal is normalized before the light loop.
+
+**Shadows.** The GLES path is the classic projected and volumetric stencil shadow: the projected
+shadow's render-target read-back is section 17, and the black map shadow-colour fallback is section
+14.6. Vulkan's sun-shadow map is the SDL_GPU capture in `PosixDevice9SunShadow.cpp`; the native
+GLES backend has no SDL_GPU frame, so `SunShadow` remains an explicit "not available" answer and
+the classic shadows stay. No shadow code changed here.
+
+**Verification.** `run_gles_suite.sh`: 31/31 scripts, `gles_texcoord_test` 669 checks (the fog and
+normal rules are asserted against the generated text), `run_gles_forensics_test.sh` guards the
+shroud compare and the fog sign. A device run is still needed to confirm the shroud and fog on the
+GPU.
+
+## 20. The shroud texture matrix lost its translation, and the backend rule asked the HUD
+
+The missing fog of war was not the depth comparison. The suspected defect - a GLES build reporting
+`"Headless"` and selecting `D3DCMP_EQUAL` - does not reproduce: in the GLES build
+`PosixDevice9.cpp`'s renderer-name function is inside `#ifndef ZH_RENDERER_GLES_ONLY`, and
+`GlesEffectStubs.cpp` answers `"OpenGL ES"`. The comparison was already `LEQUAL`. The defect was
+one stage earlier, in the generated texture coordinate.
+
+* **Camera-space coordinates were padded to `(x, y, 1, 0)` for a `COUNT2` stage.** D3D9's texture
+  matrix stores its translation in row 4, so the shroud's `CAMERASPACEPOSITION` + `D3DTTFF_COUNT2`
+  stage must be `(x, y, z, 1)`, exactly as `ffvertex.cpp` writes it. With `w = 0` the translation
+  was dropped: every vertex sampled the same un-translated patch of the shroud texture, which was
+  clear white, so the terrain was never multiplied down and unexplored ground stayed visible. The
+  generator now emits `vec4(cameraCoord, 1.0)` for all three generated modes. Passthrough
+  coordinates keep their COUNT padding; only generated coordinates carry `w = 1`.
+* **The backend identity is now explicit.** `Platform/RendererBackend.h` defines
+  `PosixRenderer_Backend()` and the shared, host-testable `Renderer_Shroud_Depth_For()` policy.
+  `GlesEffectStubs.cpp` answers `RENDERER_BACKEND_GLES`, `PosixDevice9.cpp` answers
+  `RENDERER_BACKEND_SDL_GPU`, and `W3DShaderManager` no longer reads `PosixRenderer_Name()` to
+  decide a render state. GLES gets `LEQUAL`; Vulkan and Windows D3D keep `EQUAL`.
+* **`[GX-FOW]` records both sides of the pipeline.** `W3DShroud` logs the source/destination
+  dimensions, cells, format, source writes and copies. `W3DShaderManager` logs the backend, the
+  selected depth comparison, the stage, the bound texture and its format. `HeightMap` counts a
+  requested pass. `GlesDevice9` counts submitted and refused shroud draws and logs the program,
+  texture-bound state, depth function, blend factors and upload count on the first one. The
+  counters are increments on a function-local static; no per-frame string work is done.
+
+**Tests.** `run_gles_fow_test.sh` compiles `renderer_backend_test.cpp` (GLES -> LEQUAL, SDL_GPU and
+unknown -> EQUAL) and guards the backend query, the applied `D3DRS_ZFUNC`, the `w = 1` generated
+coordinate and the `[GX-FOW]` sites. `gles_texcoord_test.cpp` now expects
+`vec4(cameraCoord0, 1.0)` for a `COUNT2` camera-space stage. The full GLES suite and the Android
+GLES/Vulkan CI builds are the remaining verification; a device screenshot is still required to
+prove the black shroud on the GPU.

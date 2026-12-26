@@ -56,8 +56,8 @@
 #include "Common/Xfer.h"
  
 #include "GameClient/Drawable.h"
-#include "GameClient/Eva.h"
 #include "GameClient/FXList.h"
+#include "GameClient/GameClient.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ParticleSys.h"
 
@@ -82,7 +82,6 @@
 #include "GameLogic/Locomotor.h"
 #include "GameLogic/Module/AssistedTargetingUpdate.h"
 #include "GameLogic/Module/ProjectileStreamUpdate.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
 #include "GameLogic/TerrainLogic.h"
 
@@ -106,20 +105,30 @@ const DistanceCalculationType DAMAGE_RANGE_CALC_TYPE = FROM_BOUNDINGSPHERE_3D;
 
 //-------------------------------------------------------------------------------------------------
 /** High ground.  Range is measured flat, so a tank on a ridge used to reach no further than one in
-	* the valley below it.  Every world unit it stands above its target now adds three units of range,
-	* up to the range itself again.  Standing lower costs nothing: the approach to a target is
-	* planned with the flat range and never knows the target's height, so a shorter range uphill would
-	* park the attacker just outside it. */
+	* the valley below it.  The reach now follows a shell lobbed at 45 degrees: from h above its target a
+	* gun of flat range R lands R/2 * (1 + sqrt(1 + 4h/R)) away.  The first units of height add about one
+	* unit of range each and every further one adds less, up to half the range again; the same curve run
+	* uphill takes range away, down to a quarter of it.  The first rule was three units of range per unit
+	* of height up to double the range, and a tank 70 above the field outshot everything below it by 2:1.
+	* The approach to a target asks the same question at the cell it would stop on
+	* (isGoalPosWithinAttackRange), so a shorter range uphill brings the attacker closer instead of
+	* parking it just outside. */
 //-------------------------------------------------------------------------------------------------
-static const Real ELEVATION_RANGE_PER_HEIGHT = 3.0f;
-static const Real ELEVATION_RANGE_CAP = 1.0f;
+static const Real HIGH_GROUND_RANGE_CAP = 0.5f;
+static const Real LOW_GROUND_RANGE_CAP = 0.25f;
 
 Real Weapon_highGroundRangeBonus( Real range, Real heightAboveTarget )
 {
-	if( heightAboveTarget <= 0.0f )
+	if( range <= 0.0f )
 		return 0.0f;
 
-	return min( heightAboveTarget * ELEVATION_RANGE_PER_HEIGHT, range * ELEVATION_RANGE_CAP );
+	// the curve gives share c of the range at a height of R * (c + c*c); past that the cap holds
+	if( heightAboveTarget >= range * ( HIGH_GROUND_RANGE_CAP + sqr( HIGH_GROUND_RANGE_CAP ) ) )
+		return range * HIGH_GROUND_RANGE_CAP;
+	if( heightAboveTarget <= range * ( sqr( LOW_GROUND_RANGE_CAP ) - LOW_GROUND_RANGE_CAP ) )
+		return -range * LOW_GROUND_RANGE_CAP;
+
+	return range * 0.5f * ( sqrtf( 1.0f + 4.0f * heightAboveTarget / range ) - 1.0f );
 }
 
 /** The battle behind the main menu is EA's staging, laid out for flat ranges.  Its Jarmen Kell
@@ -134,14 +143,24 @@ Real Weapon_elevationRangeBonus( Real range, Real heightAboveTarget )
 	return Weapon_highGroundRangeBonus( range, heightAboveTarget );
 }
 
-Real Weapon_elevatedRange( const Object *source, Real range, Real targetZ )
+Real Weapon_elevatedRange( const Object *source, Real range, Real targetZ, const Coord3D *from )
 {
 	// a man firing out of a helicopter is as high as it flies and stands on no hill
 	const Object *container = source->getContainedBy();
 	if( source->isKindOf( KINDOF_AIRCRAFT ) || ( container && container->isKindOf( KINDOF_AIRCRAFT ) ) )
 		return range;
 
-	return range + Weapon_elevationRangeBonus( range, source->getPosition()->z - targetZ );
+	const Real sourceZ = from ? from->z : source->getPosition()->z;
+	return range + Weapon_elevationRangeBonus( range, sourceZ - targetZ );
+}
+
+Real Weapon_elevatedRange( const Object *source, Real range, const Object *target, const Coord3D *from )
+{
+	// an anti-air gun in a valley reaches a helicopter as far as one on the flat
+	if( target->isSignificantlyAboveTerrain() )
+		return range;
+
+	return Weapon_elevatedRange( source, range, target->getPosition()->z, from );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -164,7 +183,7 @@ static void parseAllVetLevelsAsciiString( INI* ini, void* /*instance*/, void * s
 //-------------------------------------------------------------------------------------------------
 /* The laser object is looked up when the weapon fires, so a name nothing defines draws no beam.  A
 	 patch file loads after every object: one naming a laser the loaded data lacks (FixesReforged.ini's
-	 Lazr_PatriotLaserBeam on data without it) leaves the weapon the beam it had. */
+	 Lazr_PatriotLaserBeam under Contra) leaves the weapon the beam it had. */
 static void parseLaserName( INI* ini, void* /*instance*/, void * store, const void* /*userData*/ )
 {
 	AsciiString name = ini->getNextAsciiString();
@@ -244,10 +263,6 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "RequestAssistRange",				INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_requestAssistRange) },		
 	{ "AcceptableAimDelta",				INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_aimDelta) },		
 	{ "ScatterRadius",						INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_scatterRadius) },		
-	{ "RadarBlindHitChance",			INI::parsePercentToReal,								NULL,							offsetof(WeaponTemplate, m_radarBlindHitChance) },
-	{ "RadarBlindHitUpgrade",			INI::parseAsciiString,									NULL,							offsetof(WeaponTemplate, m_radarBlindHitUpgrade) },
-	{ "RadarBlindHitUpgradeChance",	INI::parsePercentToReal,								NULL,							offsetof(WeaponTemplate, m_radarBlindHitUpgradeChance) },
-	{ "SeeksMostValuable",				INI::parseBool,													NULL,							offsetof(WeaponTemplate, m_seeksMostValuable) },
 	{ "ScatterTargetScalar",			INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_scatterTargetScalar) },		
 	{ "ScatterRadiusVsInfantry",	INI::parseReal,													NULL,							offsetof( WeaponTemplate, m_infantryInaccuracyDist ) },
 	{ "DamageType",								DamageTypeFlags::parseSingleBitFromINI,	NULL,							offsetof(WeaponTemplate, m_damageType) },		
@@ -256,8 +271,7 @@ const FieldParse WeaponTemplate::TheWeaponTemplateFieldParseTable[] =
 	{ "WeaponSpeed",							SPEED_FIELD( WeaponTemplate, m_weaponSpeed ) },		
 	{ "MinWeaponSpeed",						SPEED_FIELD( WeaponTemplate, m_minWeaponSpeed ) },		
 	{ "ScaleWeaponSpeed",					INI::parseBool,													NULL,							offsetof(WeaponTemplate, m_isScaleWeaponSpeed) },
-	{ "BallisticFlightTime",			SPEED_FIELD( WeaponTemplate, m_ballisticFlightFrames ) },
-	{ "BallisticPeakHeight",			INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_ballisticPeakHeight) },
+	{ "BallisticRange",						INI::parseReal,													NULL,							offsetof(WeaponTemplate, m_ballisticRange) },
 	{ "WeaponRecoil",							INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_weaponRecoil) },		
 	{ "MinTargetPitch",						INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_minTargetPitch) },		
 	{ "MaxTargetPitch",						INI::parseAngleReal,										NULL,							offsetof(WeaponTemplate, m_maxTargetPitch) },		
@@ -337,9 +351,6 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(NULL)
 	m_requestAssistRange						= 0.0f;
 	m_aimDelta											= 0.0f;
 	m_scatterRadius									= 0.0f;
-	m_radarBlindHitChance						= 1.0f;
-	m_radarBlindHitUpgradeChance		= 1.0f;
-	m_seeksMostValuable							= FALSE;
 	m_scatterTargetScalar						= 0.0f;
 	m_shockWaveAmount.setRaw( 0.0f );
 	m_shockWaveRadius								= 0.0f;
@@ -349,8 +360,7 @@ WeaponTemplate::WeaponTemplate() : m_nextTemplate(NULL)
 	m_weaponSpeed.setRaw( 19999980.0f );	// effectively instant
 	m_minWeaponSpeed.setRaw( 19999980.0f );	// effectively instant: dist/sec, 999999.0f a frame at the native speed
 	m_isScaleWeaponSpeed						= FALSE;
-	m_ballisticFlightFrames.setRaw( 0 );
-	m_ballisticPeakHeight						= 0.0f;
+	m_ballisticRange								= 0.0f;
 	m_weaponRecoil									= 0.0f;		// no recoil
 	m_minTargetPitch								= -PI;
 	m_maxTargetPitch								= PI;
@@ -586,20 +596,49 @@ Real WeaponTemplate::getUnmodifiedAttackRange() const
 }
 
 //-------------------------------------------------------------------------------------------------
-// A parabola that lands on time and peaks h over the line at mid flight leaves at a vertical speed of
-// (rise + 4h) over the flight time, against a horizontal speed of distance over the same time, so
-// the time cancels out of the pitch. A close target gets the steep lob, a far one the flat shot.
-Real WeaponTemplate::getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to) const
+// A shell leaves the muzzle at WeaponSpeed whatever the range, and gravity alone bends it down, so
+// the range sets the angle and the angle the arc. Two angles reach a target. The gun fires the low
+// one, straight at a close target and 45 degrees at BallisticRange, and lobs the high one only when
+// a building stands on the line or the ground rises into the low arc.
+// A parabola that peaks h over the line at mid flight takes T = sqrt(8h / g) to land and leaves at
+// (run, rise + 4h) / T; setting its speed to v gives h = (v^2 - g rise -+ sqrt(D)) / 4g, with
+// D = (v^2 - g rise)^2 - g^2 (run^2 + rise^2). A target out of reach (D < 0) gets the least-speed
+// shot, which peaks a quarter of the distance up: only that one leaves faster than WeaponSpeed.
+Real WeaponTemplate::getBallisticPeakHeight(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const
+{
+	const Real OUT_OF_REACH_PEAK_SHARE = 0.25f;
+	Real gravity = getBallisticGravity();
+	Real speed = m_weaponSpeed;
+	Real rise = to.z - from.z;
+	Real distance = sqrtf(sqr(to.x - from.x) + sqr(to.y - from.y) + sqr(rise));
+	Real reach = speed * speed - gravity * rise;
+	Real discriminant = sqr(reach) - sqr(gravity * distance);
+	Real groundPeakHeight = getBallisticGroundPeakHeight(from, to);
+	if (discriminant <= 0.0f)
+		return max(OUT_OF_REACH_PEAK_SHARE * distance, groundPeakHeight);
+
+	Real lowPeakHeight = (reach - sqrtf(discriminant)) / (4.0f * gravity);
+	// ponytail: a building is looked for on the straight line, not under the low arc itself; the low
+	// arc of a far shot already clears what stands on the line near either end.
+	Bool buildingInTheWay = TheAI && TheAI->pathfinder()->isGroundViewBlockedByObstacle(from, to, shooterID);
+	if (lowPeakHeight >= groundPeakHeight && !buildingInTheWay)
+		return lowPeakHeight;
+	return max((reach + sqrtf(discriminant)) / (4.0f * gravity), groundPeakHeight);
+}
+
+//-------------------------------------------------------------------------------------------------
+// The parabola leaves at a vertical speed of (rise + 4h) over the flight time, against a horizontal
+// speed of distance over the same time, so the time cancels out of the pitch.
+Real WeaponTemplate::getBallisticLaunchPitch(const Coord3D& from, const Coord3D& to, ObjectID shooterID) const
 {
 	const Real PEAK_HEIGHT_TO_LAUNCH_RISE = 4.0f;
 	Real run = sqrtf(sqr(to.x - from.x) + sqr(to.y - from.y));
-	Real peakHeight = max(m_ballisticPeakHeight, getBallisticGroundPeakHeight(from, to));
-	return ATan2(to.z - from.z + PEAK_HEIGHT_TO_LAUNCH_RISE * peakHeight, run);
+	return ATan2(to.z - from.z + PEAK_HEIGHT_TO_LAUNCH_RISE * getBallisticPeakHeight(from, to, shooterID), run);
 }
 
 //-------------------------------------------------------------------------------------------------
 // The least peak over the line that keeps the parabola off the ground between, zero when the line
-// is clear. EA's arc sat FirstHeight over the highest ground on the way; a BallisticPeakHeight over
+// is clear. EA's arc sat FirstHeight over the highest ground on the way; a fixed peak over
 // the line alone sent an Inferno shell fired over a ridge into the hillside. At share t of the run
 // the parabola stands 4 * peak * t * (1 - t) over the line, so each sample of the ground asks for a
 // peak and the highest ask wins. The ground next to either end is the launcher's and the target's
@@ -1012,7 +1051,9 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 	//Only perform this check if the weapon isn't a leech range weapon (which can have unlimited range!)
 	if( !ignoreRanges && !isLeechRangeWeapon() )
 	{
-		Real attackRangeSqr = sqr(Weapon_elevatedRange(sourceObj, getAttackRange(bonus), victimPos->z));
+		const Real attackRange = getAttackRange(bonus);
+		Real attackRangeSqr = sqr(victimObj ? Weapon_elevatedRange(sourceObj, attackRange, victimObj)
+			: Weapon_elevatedRange(sourceObj, attackRange, victimPos->z));
 		if (distSqr > attackRangeSqr)
 		{
 			//DEBUG_ASSERTCRASH(distSqr < 5*5 || distSqr < attackRangeSqr*1.2f, ("*** victim is out of range (%f vs %f) of this weapon -- why did we attempt to fire?\n",sqrtf(distSqr),sqrtf(attackRangeSqr)));
@@ -1136,50 +1177,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 
 	Coord3D projectileDestination = *victimPos; //Need to copy this, as we have a pointer to their actual position
 	Real scatterRadius = 0.0f;
-	/* Turkiye's rockets fly on radar.  Aimed where no radar of the firer's player or an ally's reaches
-		 (RadarCoverageBehavior), a shot keeps its target only RadarBlindHitChance of the time, or
-		 RadarBlindHitUpgradeChance once the player has RadarBlindHitUpgrade.  The rest come down on the
-		 ground beside the target, past its edge and the blast, so they miss.  The radars, the upgrade and
-		 the roll are all logic state and the logic stream. */
-	// A gun in its mark-and-rain burst (MarkAndRainBehavior) is guided by the eye that saw the kill:
-	// no radar-blind miss and no scatter against infantry.  A logic flag, as the radars are.
-	const Bool guided = sourceObj && sourceObj->testWeaponBonusCondition( WEAPONBONUSCONDITION_MARK_AND_RAIN );
-	// An operation zone of the firer's own player over the target (RadarCoverageBehavior GuidesFire):
-	// no radar-blind miss and no scatter of any kind.  Asked only of a weapon that could stray; the
-	// zones are logic state, as the radars are.
-	const Bool zoneGuided = sourceObj && ( m_radarBlindHitChance < 1.0f || m_scatterRadius > 0.0f || m_infantryInaccuracyDist > 0.0f )
-		&& RadarCoverageBehavior::isGuided( sourceObj->getControllingPlayer(), victimPos );
-	const Real infantryInaccuracyDist = guided || zoneGuided ? 0.0f : m_infantryInaccuracyDist;
-	const Real baseScatterRadius = zoneGuided ? 0.0f : m_scatterRadius;
-	Bool radarMiss = FALSE;
-	if( m_radarBlindHitChance < 1.0f && !isProjectileDetonation && sourceObj && !guided && !zoneGuided &&
-			!RadarCoverageBehavior::isCovered( sourceObj->getControllingPlayer(), victimPos ) )
-	{
-		// the owner hears that it fired blind; Eva's TimeBetweenChecksMS throttles it.  Audio only:
-		// the local player decides nothing here but whether a line is asked for.
-		if( sourceObj->getControllingPlayer() == ThePlayerList->getLocalPlayer() )
-			TheEva->setShouldPlay( EVA_TurkiyeBlindFire );
-
-		Real hitChance = m_radarBlindHitChance;
-		if( m_radarBlindHitUpgrade.isNotEmpty() &&
-				sourceObj->getControllingPlayer()->hasUpgradeComplete( TheUpgradeCenter->findUpgrade( m_radarBlindHitUpgrade ) ) )
-			hitChance = m_radarBlindHitUpgradeChance;
-		radarMiss = GameLogicRandomValueReal( 0.0f, 1.0f ) >= hitChance;
-	}
-	if( radarMiss || baseScatterRadius > 0.0f || infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY ) )
+	if( m_scatterRadius > 0.0f || m_infantryInaccuracyDist > 0.0f && victimObj && victimObj->isKindOf( KINDOF_INFANTRY ) )
 	{
 		// This weapon scatters, so clear the victimObj, as we are no longer shooting it directly,
 		// and find a random point within the radius to shoot at as victimPos
-		scatterRadius = baseScatterRadius;
-		Real minScatterRadius = 0.0f;
-		if( radarMiss )
-		{
-			// clear of the target's edge and of the blast, and out to as far again
-			minScatterRadius = max( getPrimaryDamageRadius( bonus ), getSecondaryDamageRadius( bonus ) );
-			if( victimObj )
-				minScatterRadius += victimObj->getGeometryInfo().getBoundingCircleRadius();
-			scatterRadius = 2.0f * minScatterRadius;
-		}
+		scatterRadius = m_scatterRadius;
 
 		// if it's an object, aim at the center, not the ground part (srj)
 		PathfindLayerEnum targetLayer = LAYER_GROUND;
@@ -1189,11 +1191,11 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 			{
 				victimObj->getGeometryInfo().getCenterPosition(*victimObj->getPosition(), projectileDestination);
 			}
-			if( infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
+			if( m_infantryInaccuracyDist > 0.0f && victimObj->isKindOf( KINDOF_INFANTRY ) )
 			{
 				//If we are firing a weapon that is considered inaccurate against infantry, then add it to
 				//the scatter radius!
-				scatterRadius += infantryInaccuracyDist;
+				scatterRadius += m_infantryInaccuracyDist;
 			}
 			targetLayer = victimObj->getLayer();
 		}
@@ -1201,7 +1203,7 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 		//victimObj = NULL; // his position is already in victimPos, if he existed
 
 		//Randomize the scatter radius (sometimes it can be more accurate than others)
-		scatterRadius = GameLogicRandomValueReal( minScatterRadius, scatterRadius );
+		scatterRadius = GameLogicRandomValueReal( 0, scatterRadius );
 		Real scatterAngleRadian = GameLogicRandomValueReal( 0, 2*PI );
 
 		Coord3D firingOffset;
@@ -1231,17 +1233,10 @@ UnsignedInt WeaponTemplate::fireWeaponTemplate
 
 		ObjectID damageID = getDamageDealtAtSelfPosition() ? INVALID_ID : victimID;
 		const Coord3D* damagePos = getDamageDealtAtSelfPosition() ? sourcePos : victimPos;
-		// A radar-blind miss only moved the point a projectile flies to; with no projectile the hit still
-		// went to the victim, so an instant weapon never missed. It lands on the ground beside it instead.
-		if( radarMiss && !getDamageDealtAtSelfPosition() )
-		{
-			damageID = INVALID_ID;
-			damagePos = &projectileDestination;
-		}
 
 		if( firingWeapon->isLaser() )
 		{
-			if( !radarMiss && ( scatterRadius <= getPrimaryDamageRadius( bonus ) || scatterRadius <= getSecondaryDamageRadius( bonus ) ) )
+			if( scatterRadius <= getPrimaryDamageRadius( bonus ) || scatterRadius <= getSecondaryDamageRadius( bonus ) )
 			{
 				//The laser is close enough to damage the object, so just hit it directly. Some victim objects
 				//adjust the laser's position to prevent it from hitting the ground.
@@ -1569,6 +1564,14 @@ void WeaponTemplate::dealDamageInternal(ObjectID sourceID, ObjectID victimID, co
 
 		Real primaryRadiusSqr = sqr(primaryRadius);
 		Real radius = max(primaryRadius, secondaryRadius);
+
+		// grass and trees answer it on the client alone: a flame of any size sets them alight, a blast
+		// as wide as a shell's throws them about; a rifle round or a missile's 5 does neither
+		const Real FOLIAGE_BLAST_FROM_RADIUS = 20.0f;
+		const Bool flame = damageType == DAMAGE_FLAME;
+		if (pos && (flame ? radius > 0.0f : radius >= FOLIAGE_BLAST_FROM_RADIUS))
+			TheGameClient->foliageHit(pos, radius, flame);
+
 		if (radius > 0.0f)
 		{
 			iter = ThePartitionManager->iterateObjectsInRange(pos, radius, DAMAGE_RANGE_CALC_TYPE);
@@ -1809,25 +1812,25 @@ void WeaponStore::handleProjectileDetonation(const WeaponTemplate* wt, const Obj
 }
 
 //-------------------------------------------------------------------------------------------------
-void WeaponStore::createAndFireTempWeapon(const WeaponTemplate* wt, const Object *source, const Coord3D* pos, ObjectID* projectileID)
+void WeaponStore::createAndFireTempWeapon(const WeaponTemplate* wt, const Object *source, const Coord3D* pos)
 {
 	if (wt == NULL)
 		return;
 	Weapon* w = TheWeaponStore->allocateNewWeapon(wt, PRIMARY_WEAPON);
 	w->loadAmmoNow(source);
-	w->fireWeapon(source, pos, projectileID);
+	w->fireWeapon(source, pos);
 	w->deleteInstance();
 }
 
 //-------------------------------------------------------------------------------------------------
-void WeaponStore::createAndFireTempWeapon(const WeaponTemplate* wt, const Object *source, Object *target, ObjectID* projectileID)
+void WeaponStore::createAndFireTempWeapon(const WeaponTemplate* wt, const Object *source, Object *target)
 {
 	//CRCDEBUG_LOG(("WeaponStore::createAndFireTempWeapon() for %s\n", DescribeObject(source)));
 	if (wt == NULL)
 		return;
 	Weapon* w = TheWeaponStore->allocateNewWeapon(wt, PRIMARY_WEAPON);
 	w->loadAmmoNow(source);
-	w->fireWeapon(source, target, projectileID);
+	w->fireWeapon(source, target);
 	w->deleteInstance();
 }
 
@@ -1848,6 +1851,9 @@ WeaponTemplate *WeaponStore::findWeaponTemplatePrivate( NameKeyType key ) const
 	if( it != m_weaponTemplateHashMap.end() )
 		return it->second;
 
+	NameKeyType retailKey;
+	if( TheModNamespace.findRetailKey( key, MODNAME_WEAPON, &retailKey ) )
+		return findWeaponTemplatePrivate( retailKey );
 	return NULL;
 
 }
@@ -2106,8 +2112,8 @@ void WeaponStore::postProcessLoad()
 		else
 		{
 			/* The first definition stands and the block is read and dropped.  WeaponReforged.ini keeps
-				 copies of EA weapons FixesReforged.ini hands out; where the loaded data has the weapon, its
-				 own wins.
+				 copies of EA weapons FixesReforged.ini hands out, for a mod whose Weapon.ini leaves them out
+				 (Contra has no Demo_DestroyedWeapon); where the loaded data has the weapon, its own wins.
 				 This used to return mid-block, and the next field line stopped the load as an unknown block.
 				 A map.ini block lands here too, as it did in retail: EA parsed it into a copy nothing pointed
 				 at, and the campaign was tuned with those edits lost.  Applying them gave Generals USA04's
@@ -2122,7 +2128,7 @@ void WeaponStore::postProcessLoad()
 	}
 	else if (ini->getLoadType() == INI_LOAD_MULTIFILE)
 	{
-		// A Weapon.ini without this weapon: the block is read into a scratch template and
+		// A mod's Weapon.ini without this weapon: the block is read into a scratch template and
 		// dropped, as ThingFactory::parseObjectDefinition does for a missing object.
 		DEBUG_LOG(("[LINE: %d in '%s'] Weapon '%s' is patched but was never defined; the block is skipped.\n", ini->getLineNum(), ini->getFilename().str(), c));
 		WeaponTemplate *scratch = newInstance(WeaponTemplate);
@@ -2625,7 +2631,9 @@ Bool Weapon::isSourceObjectWithGoalPositionWithinAttackRange( const Object *sour
 	else
 		return false;
 
-	Real attackRangeSqr = sqr( Weapon_elevatedRange( source, getAttackRange( source ), target ? target->getPosition()->z : targetPos->z ) );
+	const Real attackRange = getAttackRange( source );
+	Real attackRangeSqr = sqr( target ? Weapon_elevatedRange( source, attackRange, target )
+		: Weapon_elevatedRange( source, attackRange, targetPos->z ) );
 	Real minAttackRangeSqr = sqr(m_template->getMinimumAttackRange());
 #ifdef RATIONALIZE_ATTACK_RANGE
 	if (distSqr < minAttackRangeSqr)
@@ -2659,7 +2667,7 @@ Bool Weapon::isWithinAttackRange(const Object *source, const Coord3D* pos) const
 Bool Weapon::isWithinAttackRange(const Object *source, const Object *target) const
 {
 	Real distSqr;
-	Real attackRangeSqr = sqr(Weapon_elevatedRange(source, getAttackRange(source), target->getPosition()->z));
+	Real attackRangeSqr = sqr(Weapon_elevatedRange(source, getAttackRange(source), target));
 
 	if( !target->isKindOf(KINDOF_BRIDGE) )
 	{
@@ -2774,7 +2782,10 @@ Bool Weapon::isGoalPosWithinAttackRange(const Object *source, const Coord3D* goa
 	// of firing range.  jba.
 	// Note 2 - even with RATIONALIZE_ATTACK_RANGE, we still need to subtract 1/4 of a pathfind cell, 
 	// otherwise if it teters on the edge, attacks can fail.  jba. 
-	Real attackRangeSqr = sqr(getAttackRange(source)-(PATHFIND_CELL_SIZE_F*0.25f));
+	// The range is the one the goal's own height gives, so a goal below the target is a nearer one.
+	const Real attackRange = target ? Weapon_elevatedRange( source, getAttackRange( source ), target, goalPos )
+		: Weapon_elevatedRange( source, getAttackRange( source ), targetPos->z, goalPos );
+	Real attackRangeSqr = sqr(attackRange-(PATHFIND_CELL_SIZE_F*0.25f));
 
 	if (target != NULL)
 	{
@@ -3183,7 +3194,7 @@ Bool Weapon::privateFireWeapon(
 			// go through other weapons in weapon set
 			// set their m_whenWeCanFireAgain to this guy's delay
 			// set their m_status to this guy's status
-			// Only a weapon of the set itself: a FireWeaponUpdate gun is not one, and a Patriot's
+			// Only a weapon of the set itself: a FireWeaponUpdate gun is not one, and ShockWave's EMP Patriot
 			// emitter firing every 750 ms held the battery's missiles in their wait for good.
 
 			if ( sourceObj->isReloadTimeShared() && sourceObj->getWeaponInWeaponSlot( m_wslot ) == this )
@@ -3223,63 +3234,9 @@ void Weapon::preFireWeapon( const Object *source, const Object *victim )
 }
 
 //-------------------------------------------------------------------------------------------------
-struct ValuedEnemy
-{
-	Int cost;
-	Object *obj;
-};
-
-static Bool isMoreValuable( const ValuedEnemy& a, const ValuedEnemy& b )
-{
-	if( a.cost != b.cost )
-		return a.cost > b.cost;
-	return a.obj->getID() < b.obj->getID();
-}
-
-void Weapon_findMostValuableEnemies( const Object *source, const Coord3D *center, Real radius,
-																		 Int maxCount, std::vector<Object*>& found )
-{
-	found.clear();
-
-	PartitionFilterRelationship filterEnemies( source, PartitionFilterRelationship::ALLOW_ENEMIES );
-	PartitionFilterAlive filterAlive;
-	PartitionFilterSameMapStatus filterMapStatus( source );
-	PartitionFilterStealthedAndUndetected filterHidden( source, FALSE );
-	PartitionFilter *filters[] = { &filterEnemies, &filterAlive, &filterMapStatus, &filterHidden, NULL };
-	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( center, radius, FROM_CENTER_2D, filters );
-	MemoryPoolObjectHolder hold( iter );
-
-	std::vector<ValuedEnemy> candidates;
-	for( Object *obj = iter->first(); obj; obj = iter->next() )
-	{
-		if( obj->isAirborneTarget() || obj->isKindOf( KINDOF_PROJECTILE ) || obj->isKindOf( KINDOF_MINE ) ||
-				obj->isKindOf( KINDOF_UNATTACKABLE ) || obj->isKindOf( KINDOF_INERT ) )
-			continue;
-
-		ValuedEnemy candidate;
-		candidate.cost = obj->getTemplate()->calcCostToBuild( obj->getControllingPlayer() );
-		candidate.obj = obj;
-		candidates.push_back( candidate );
-	}
-
-	std::sort( candidates.begin(), candidates.end(), isMoreValuable );
-	for( Int i = 0; i < (Int)candidates.size() && i < maxCount; ++i )
-		found.push_back( candidates[ i ].obj );
-}
-
-//-------------------------------------------------------------------------------------------------
 Bool Weapon::fireWeapon(const Object *source, Object *target, ObjectID* projectileID)
 {
 	//CRCDEBUG_LOG(("Weapon::fireWeapon() for %s at %s\n", DescribeObject(source).str(), DescribeObject(target).str()));
-	/* Turkiye's swarm software: the munition picks its own target, the most expensive enemy it can
-		 reach, whatever the drone was aimed at. */
-	if( m_template->seeksMostValuable() && target )
-	{
-		std::vector<Object*> found;
-		Weapon_findMostValuableEnemies( source, source->getPosition(), getAttackRange( source ), 1, found );
-		if( !found.empty() )
-			target = found.front();
-	}
 	// the rest of a jet's racks goes on the run its first round went on, past the target or inside its
 	// minimum range (AIAttackAimAtTargetState); the missiles steer themselves. Aircraft keep the ranges.
 	const Bool ignoreRanges = isRackClipStarted() && target && !target->isAirborneTarget();

@@ -35,10 +35,13 @@
 
 #include "Common/ArchiveFileSystem.h"
 #include "Common/CRCDebug.h"
+#include "Common/EarlyCommandLine.h"
 #include "Common/file.h"
 #include "Common/FileSystem.h"
 #include "Common/GameState.h"
 #include "Common/RandomMapGenerator.h"
+#include "Common/ThingFactory.h"
+#include "Common/ThingTemplate.h"
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/GameText.h"
 #include "GameClient/MapUtil.h"
@@ -55,6 +58,7 @@
 #include "GameNetwork/GUIUtil.h"
 #include "GameNetwork/GameSpy/ThreadUtils.h"
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
+#include "GameNetwork/Online/OnlineQueues.h"
 #include "GameNetwork/LANAPI.h"						// for testing packet size
 #include "GameNetwork/LANAPICallbacks.h"	// for testing packet size
 #include "strtok_r.h"
@@ -71,12 +75,69 @@ GameInfo *TheGameInfo = NULL;
 
 // Random pools ------------------------------------
 
-static const UnsignedInt RANDOM_POOL_MASK = ( 1u << RANDOM_POOL_BITS ) - 1;
+static const RandomPool NUMBERED_POOL( ( 1u << RANDOM_POOL_NUMBER_BITS ) - 1 );
+static const char POOL_SLOT_FIELD_PREFIX = 'P';
+static const char HEX_DIGITS[] = "0123456789ABCDEF";
+static const Int HEX_DIGIT_BITS = 4;
+
+static AsciiString poolText( const RandomPool &pool )
+{
+	AsciiString text;
+	text.concat( POOL_SLOT_FIELD_PREFIX );
+	const RandomPool lowDigit( ( 1u << HEX_DIGIT_BITS ) - 1 );
+	for( Int shift = RANDOM_POOL_BITS - HEX_DIGIT_BITS; shift >= 0; shift -= HEX_DIGIT_BITS )
+	{
+		const UnsignedInt digit = (UnsignedInt)( pool >> shift & lowDigit ).to_ulong();
+		if( digit != 0 || text.getLength() > 1 )
+			text.concat( HEX_DIGITS[ digit ] );
+	}
+	return text;
+}
+
+/// FALSE for text that is no pool's
+static Bool poolFromText( const AsciiString &text, RandomPool *pool )
+{
+	if( text.getCharAt( 0 ) != POOL_SLOT_FIELD_PREFIX || text.getLength() - 1 > RANDOM_POOL_BITS / HEX_DIGIT_BITS )
+		return FALSE;
+	pool->reset();
+	for( const char *at = text.str() + 1; *at; ++at )
+	{
+		const char *digit = strchr( HEX_DIGITS, *at );
+		if( digit == NULL )
+			return FALSE;
+		*pool = *pool << HEX_DIGIT_BITS | RandomPool( digit - HEX_DIGITS );
+	}
+	return pool->any();
+}
+
+static Int poolPick( const RandomPool &pool )
+{
+	if( ( pool & ~NUMBERED_POOL ).none() )
+		return PLAYERTEMPLATE_RANDOM_POOL - (Int)pool.to_ulong();
+	return PLAYERTEMPLATE_KEYED_POOL - (Int)NAMEKEY( poolText( pool ) );
+}
+
+/// FALSE for a pick that is no pool's, another process's key among them
+static Bool poolOfPick( Int pick, RandomPool *pool )
+{
+	if( pick >= PLAYERTEMPLATE_RANDOM_POOL )
+		return FALSE;
+	if( pick > PLAYERTEMPLATE_KEYED_POOL )
+	{
+		*pool = RandomPool( PLAYERTEMPLATE_RANDOM_POOL - pick );
+		return TRUE;
+	}
+	// any name of the game's may stand behind a stray key, so the pool has to lead back to it
+	return poolFromText( KEYNAME( (NameKeyType)( PLAYERTEMPLATE_KEYED_POOL - pick ) ), pool ) && poolPick( *pool ) == pick;
+}
 
 Bool IsValidPlayerTemplatePick( Int pick )
 {
 	if( pick < PLAYERTEMPLATE_RANDOM_POOL )
-		return pick >= PLAYERTEMPLATE_RANDOM_POOL - (Int)RANDOM_POOL_MASK;
+	{
+		RandomPool pool;
+		return poolOfPick( pick, &pool );
+	}
 	if( pick < PLAYERTEMPLATE_MIN || pick >= ThePlayerTemplateStore->getPlayerTemplateCount() )
 		return FALSE;
 	// a seat's army has a command center to start from: the civilians (number 0) and the observer's own
@@ -84,19 +145,17 @@ Bool IsValidPlayerTemplatePick( Int pick )
 	return pick < 0 || !ThePlayerTemplateStore->getNthPlayerTemplate( pick )->getStartingBuilding().isEmpty();
 }
 
-Int EncodeRandomPool( UnsignedInt mask )
+Int EncodeRandomPool( const RandomPool &pool )
 {
-	mask &= RANDOM_POOL_MASK;
-	if( mask == 0 || mask == GetDefaultRandomPool() )
+	if( pool.none() || pool == GetDefaultRandomPool() )
 		return PLAYERTEMPLATE_RANDOM;
-	return PLAYERTEMPLATE_RANDOM_POOL - (Int)mask;
+	return poolPick( pool );
 }
 
-UnsignedInt DecodeRandomPool( Int pick )
+RandomPool DecodeRandomPool( Int pick )
 {
-	if( pick < PLAYERTEMPLATE_RANDOM_POOL )
-		return (UnsignedInt)( PLAYERTEMPLATE_RANDOM_POOL - pick );
-	return GetDefaultRandomPool();
+	RandomPool pool;
+	return poolOfPick( pick, &pool ) ? pool : GetDefaultRandomPool();
 }
 
 void GetRandomPoolCandidates( std::vector<Int> &candidates )
@@ -115,34 +174,39 @@ void GetRandomPoolCandidates( std::vector<Int> &candidates )
 	}
 }
 
-UnsignedInt GetDefaultRandomPool( void )
+Int RandomPoolBit( Int playerTemplate )
 {
 	std::vector<Int> candidates;
 	GetRandomPoolCandidates( candidates );
-	UnsignedInt mask = 0;
+	const size_t bit = std::find( candidates.begin(), candidates.end(), playerTemplate ) - candidates.begin();
+	return bit < candidates.size() && bit < RANDOM_POOL_BITS ? (Int)bit : -1;
+}
+
+RandomPool GetDefaultRandomPool( void )
+{
+	std::vector<Int> candidates;
+	GetRandomPoolCandidates( candidates );
+	RandomPool pool;
 	for( size_t n = 0; n < candidates.size() && n < RANDOM_POOL_BITS; ++n )
-	{
-		if( !ThePlayerTemplateStore->getNthPlayerTemplate( candidates[ n ] )->isRandomExcluded() )
-			mask |= 1u << n;
-	}
-	return mask;
+		pool[ n ] = !ThePlayerTemplateStore->getNthPlayerTemplate( candidates[ n ] )->isRandomExcluded();
+	return pool;
 }
 
 void GetRandomDraw( Int pick, Bool oldFactionsOnly, std::vector<Int> &draw )
 {
 	std::vector<Int> candidates;
 	GetRandomPoolCandidates( candidates );
-	const UnsignedInt mask = pick < PLAYERTEMPLATE_RANDOM_POOL ? DecodeRandomPool( pick ) : 0;
+	const RandomPool pool = pick < PLAYERTEMPLATE_RANDOM_POOL ? DecodeRandomPool( pick ) : RandomPool();
 	draw.clear();
-	for( Int pass = mask ? 0 : 1; pass < 2 && draw.empty(); ++pass )
+	for( Int pass = pool.any() ? 0 : 1; pass < 2 && draw.empty(); ++pass )
 	{
 		for( size_t n = 0; n < candidates.size(); ++n )
 		{
 			const PlayerTemplate *pt = ThePlayerTemplateStore->getNthPlayerTemplate( candidates[ n ] );
 			if( oldFactionsOnly && !pt->isOldFaction() )
 				continue;
-			// pass 0 is the player's pool, pass 1 plain Random: every candidate the data does not exclude
-			const Bool inPool = pass == 0 ? ( n < RANDOM_POOL_BITS && ( mask & ( 1u << n ) ) != 0 ) : !pt->isRandomExcluded();
+			// pass 0 is the player's pool, pass 1 plain Random: every candidate but a mod's
+			const Bool inPool = pass == 1 ? !pt->isRandomExcluded() : ( n < RANDOM_POOL_BITS && pool[ n ] );
 			if( inPool )
 				draw.push_back( candidates[ n ] );
 		}
@@ -150,7 +214,6 @@ void GetRandomDraw( Int pick, Bool oldFactionsOnly, std::vector<Int> &draw )
 }
 
 static const char *const POOL_PREFERENCE_PREFIX = "Random:";
-static const char POOL_SLOT_FIELD_PREFIX = 'P';
 
 AsciiString PlayerTemplatePreference( Int pick )
 {
@@ -162,11 +225,11 @@ AsciiString PlayerTemplatePreference( Int pick )
 	}
 	std::vector<Int> candidates;
 	GetRandomPoolCandidates( candidates );
-	const UnsignedInt mask = DecodeRandomPool( pick );
+	const RandomPool pool = DecodeRandomPool( pick );
 	text = POOL_PREFERENCE_PREFIX;
 	for( size_t n = 0; n < candidates.size() && n < RANDOM_POOL_BITS; ++n )
 	{
-		if( ( mask & ( 1u << n ) ) == 0 )
+		if( !pool[ n ] )
 			continue;
 		if( text.getLength() > (Int)strlen( POOL_PREFERENCE_PREFIX ) )
 			text.concat( ',' );
@@ -187,25 +250,24 @@ Int PlayerTemplateFromPreference( const AsciiString &text )
 	GetRandomPoolCandidates( candidates );
 	AsciiString names( text.str() + strlen( POOL_PREFERENCE_PREFIX ) );
 	AsciiString name;
-	UnsignedInt mask = 0;
+	RandomPool pool;
 	while( names.nextToken( &name, "," ) )
 	{
 		for( size_t n = 0; n < candidates.size() && n < RANDOM_POOL_BITS; ++n )
 		{
 			if( ThePlayerTemplateStore->getNthPlayerTemplate( candidates[ n ] )->getName() == name )
-				mask |= 1u << n;
+				pool.set( n );
 		}
 	}
-	return EncodeRandomPool( mask );
+	return EncodeRandomPool( pool );
 }
 
 AsciiString PlayerTemplateSlotField( Int pick )
 {
-	AsciiString field;
 	if( pick < PLAYERTEMPLATE_RANDOM_POOL )
-		field.format( "%c%X", POOL_SLOT_FIELD_PREFIX, DecodeRandomPool( pick ) );
-	else
-		field.format( "%d", pick );
+		return poolText( DecodeRandomPool( pick ) );
+	AsciiString field;
+	field.format( "%d", pick );
 	return field;
 }
 
@@ -213,9 +275,23 @@ Int PlayerTemplateFromSlotField( const AsciiString &field )
 {
 	if( field.getCharAt( 0 ) != POOL_SLOT_FIELD_PREFIX )
 		return atoi( field.str() );
-	const UnsignedInt mask = (UnsignedInt)strtoul( field.str() + 1, NULL, 16 );
-	// a mask too wide to be a pool reads as a pick IsValidPlayerTemplatePick refuses
-	return mask <= RANDOM_POOL_MASK ? PLAYERTEMPLATE_RANDOM_POOL - (Int)mask : PLAYERTEMPLATE_MIN - 1;
+	RandomPool pool;
+	// text that is no pool's reads as a pick IsValidPlayerTemplatePick refuses
+	return poolFromText( field, &pool ) ? poolPick( pool ) : PLAYERTEMPLATE_MIN - 1;
+}
+
+/// a slot's army in a save, where a keyed pool's number would mean nothing to the process that loads it
+static void xferPlayerTemplate( Xfer *xfer, XferVersion version, Int *pick )
+{
+	const XferVersion FIRST_WITH_TEXT = 27;
+	if( version < FIRST_WITH_TEXT )
+	{
+		xfer->xferInt( pick );
+		return;
+	}
+	AsciiString field = PlayerTemplateSlotField( *pick );
+	xfer->xferAsciiString( &field );
+	*pick = PlayerTemplateFromSlotField( field );
 }
 
 // GameSlot ----------------------------------------
@@ -238,6 +314,7 @@ void GameSlot::reset()
 	m_handicap = HANDICAP_FULL;
 	m_aiRating = AI_RATING_NONE;
 	m_skins = 0;
+	m_unit = 0;
 	m_NATBehavior = FirewallHelperClass::FIREWALL_TYPE_SIMPLE;
 	m_lastFrameInGame = 0;
 	m_disconnected = FALSE;
@@ -299,10 +376,15 @@ static Bool isSlotLocalAlly(const GameSlot *slot)
 	return FALSE;
 }
 
+Bool GameSlot::isArmyHidden( void ) const
+{
+	return TheMultiplayerSettings && TheMultiplayerSettings->showRandomPlayerTemplate() &&
+		IsRandomPlayerTemplate(m_origPlayerTemplate) && !isSlotLocalAlly(this);
+}
+
 UnicodeString GameSlot::getApparentPlayerTemplateDisplayName( void ) const
 {
-	if (TheMultiplayerSettings && TheMultiplayerSettings->showRandomPlayerTemplate() &&
-		IsRandomPlayerTemplate(m_origPlayerTemplate) && !isSlotLocalAlly(this))
+	if (isArmyHidden())
 	{
 		return TheGameText->fetch("GUI:Random");
 	}
@@ -561,6 +643,7 @@ void GameSlot::setState( SlotState state, UnicodeString name, UnsignedInt IP )
 		m_aiPersonality = AIPERSONA_NORMAL;
 		m_handicap = HANDICAP_FULL;
 		m_skins = 0;
+		m_unit = 0;
 
 		if (state == SLOT_OPEN && TheGameSpyGame && TheGameSpyGame->getConstSlot(0) == this)
 		{
@@ -602,9 +685,8 @@ Bool GameSlot::isAI( void ) const
 
 Bool GameSlot::isPlayer( AsciiString userName ) const
 {
-	UnicodeString uName;
-	uName.translate(userName);
-	return (m_state == SLOT_PLAYER && !m_name.compareNoCase(uName));
+	// a nick of the service: his tag still names him when his name or his clan changed since he sat down
+	return m_state == SLOT_PLAYER && OnlineIsSameNick( OnlineNickBytes( m_name ), userName );
 }
 
 Bool GameSlot::isPlayer( UnicodeString userName ) const
@@ -631,6 +713,11 @@ GameInfo::GameInfo()
 		m_slot[i] = NULL;
 	}
 	reset();
+}
+
+GameInfo::~GameInfo()
+{
+	ForgetLobbyRoomGame(this);
 }
 
 void GameInfo::init( void )
@@ -669,12 +756,13 @@ Int GameInfo::captainOwnerSlot( Int slot ) const
 	if (!m_captain || slot < 0 || slot >= MAX_SLOTS)
 		return slot;
 	const GameSlot *own = getConstSlot( slot );
-	if (!captainPlays( own ) || own->getTeamNumber() < 0)
+	// Each AI controls its own country; only human teammates on the same team share one flag.
+	if (!captainPlays( own ) || own->isAI() || own->getTeamNumber() < 0)
 		return slot;
 	for (Int i = 0; i < slot; ++i)
 	{
 		const GameSlot *other = getConstSlot( i );
-		if (captainPlays( other ) && other->getTeamNumber() == own->getTeamNumber())
+		if (captainPlays( other ) && !other->isAI() && other->getTeamNumber() == own->getTeamNumber())
 			return i;
 	}
 	return slot;
@@ -682,30 +770,46 @@ Int GameInfo::captainOwnerSlot( Int slot ) const
 
 const char *GameInfo::captainStartRefusal() const
 {
-	Int teamSize[ MAX_SLOTS ];
+	Int humanTeamSize[ MAX_SLOTS ];
+	Int aiTeamSize[ MAX_SLOTS ];
 	for (Int t = 0; t < MAX_SLOTS; ++t)
-		teamSize[ t ] = 0;
+	{
+		humanTeamSize[ t ] = 0;
+		aiTeamSize[ t ] = 0;
+	}
+	Int unteamedAI = 0;
 	for (Int i = 0; i < MAX_SLOTS; ++i)
 	{
 		const GameSlot *slot = getConstSlot( i );
 		if (!captainPlays( slot ))
 			continue;
-		if (slot->isAI())
-			return "GUI:CaptainNoComputers";
 		const Int team = slot->getTeamNumber();
+		if (slot->isAI())
+		{
+			if (team >= 0 && team < MAX_SLOTS)
+				++aiTeamSize[ team ];
+			else
+				++unteamedAI;
+			continue;
+		}
 		if (team < 0 || team >= MAX_SLOTS)
 			return "GUI:CaptainNeedsTeams";
-		++teamSize[ team ];
+		++humanTeamSize[ team ];
 	}
-	Int teams = 0;
+	Int sides = unteamedAI;
+	Int coopHumanTeams = 0;
 	for (Int t = 0; t < MAX_SLOTS; ++t)
 	{
-		if (teamSize[ t ] == 1)
+		if (humanTeamSize[ t ] == 1)
 			return "GUI:CaptainTeamOfOne";
-		if (teamSize[ t ] > 1)
-			++teams;
+		if (humanTeamSize[ t ] > 1)
+			++coopHumanTeams;
+		if (humanTeamSize[ t ] > 0 || aiTeamSize[ t ] > 0)
+			++sides;
 	}
-	return teams < 2 ? "GUI:CaptainTwoTeams" : NULL;
+	if (coopHumanTeams < 1)
+		return "GUI:CaptainTeamOfOne";
+	return sides < 2 ? "GUI:CaptainTwoTeams" : NULL;
 }
 
 const char *GameInfo::smallMapStartRefusal() const
@@ -749,6 +853,10 @@ void GameInfo::reset( void )
   m_startShrouded = FALSE;
   m_dayNight = FALSE;
   m_extremeAI = FALSE;
+  m_aiSurrender = TRUE;
+  m_fearlessAI = FALSE;
+  m_autoTunneling = TRUE;
+  m_unitRepeat = TRUE;
   m_supplyRegrow = TRUE;
   m_directStrikeMixed = FALSE;
   m_aodLevel = AOD_LEVEL_EASY;	// a room sets its own pick (AOD_LEVEL_ROOM) as it opens
@@ -931,12 +1039,10 @@ Int GameInfo::getSlotNum( AsciiString userName ) const
 	if (!m_inGame)
 		return -1;
 
-	UnicodeString uName;
-	uName.translate(userName);
 	for (Int i=0; i<MAX_SLOTS; ++i)
 	{
 		const GameSlot *slot = getConstSlot(i);
-		if (slot->isPlayer( uName ))
+		if (slot->isPlayer( userName ))
 			return i;
 	}
 	return -1;
@@ -1482,7 +1588,7 @@ static Bool truncatePlayerNames( const GameInfo *game, AsciiString playerNames[M
 	return TRUE;
 }
 
-static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiString& mapField, const AsciiString playerNames[MAX_SLOTS] );
+static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiString& mapField, const AsciiString playerNames[MAX_SLOTS], Bool hasUnits = FALSE );
 
 // What a user map's folder is prefixed with in the portable path, as the map field writes it.
 static const char *const USER_MAPS_FIELD_PREFIX = "userdata/maps/";
@@ -1562,6 +1668,11 @@ AsciiString GameInfoToReplayString( const GameInfo *game )
 	return GameInfoOptionsString(game, TheGameState->realMapPathToPortableMapPath(game->getMap()), 0);
 }
 
+AsciiString GameInfoToLANString( const GameInfo *game )
+{
+	return GameInfoOptionsString(game, TheGameState->realMapPathToPortableMapPath(game->getMap()), m_lanMaxOptionsLength, TRUE);
+}
+
 //
 // The LAN packet has room for m_lanMaxOptionsLength bytes of this.  EA shortened each name while it
 // appended the slots, sharing what was left between the slots still to come; once the fixed fields
@@ -1569,7 +1680,7 @@ AsciiString GameInfoToReplayString( const GameInfo *game )
 // looped forever - the host of a room with long names hung.  The string is built with whole names
 // first and only rebuilt with shortened ones when it does not fit.
 //
-AsciiString GameInfoOptionsString( const GameInfo *game, const AsciiString& portableMapPath, Int maxLength )
+AsciiString GameInfoOptionsString( const GameInfo *game, const AsciiString& portableMapPath, Int maxLength, Bool hasUnits )
 {
 	// the lobby's short field only where the string has a length to fit; a replay, a log or an
 	// online room names the map in full, which is what the launcher reads back
@@ -1584,6 +1695,13 @@ AsciiString GameInfoOptionsString( const GameInfo *game, const AsciiString& port
 			playerNames[i] = WideCharStringToMultiByte(slot->getName().str()).c_str();
 			playerNamesLength += playerNames[i].getLength();
 		}
+	}
+
+	if (hasUnits)
+	{
+		const AsciiString withUnits = buildGameInfoAsciiString(game, mapField, playerNames, TRUE);
+		if (maxLength == 0 || withUnits.getLength() <= maxLength)
+			return withUnits;
 	}
 
 	AsciiString optionsString = buildGameInfoAsciiString(game, mapField, playerNames);
@@ -1619,7 +1737,7 @@ static void concatOptionUnlessZero( AsciiString& optionsString, const char *key,
 	optionsString.concat(field);
 }
 
-static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiString& mapField, const AsciiString playerNames[MAX_SLOTS] )
+static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiString& mapField, const AsciiString playerNames[MAX_SLOTS], Bool hasUnits )
 {
 	AsciiString optionsString;
 	optionsString.format("US=%d;M=%2.2x%s;MC=%X;MS=%d;SD=%d;C=%d;SR=%u;SC=%u;O=%c;", game->getUseStats(), game->getMapContentsMask(), mapField.str(),
@@ -1638,6 +1756,15 @@ static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiSt
 	// on writes nothing, so a string without EX is the game before the box, whose computers had the bonus
 	if (!game->getExtremeAI())
 		optionsString.concat("EX=0;");
+	// on is the default and writes nothing, so a string without AS keeps AI surrender enabled
+	if (!game->getAISurrender())
+		optionsString.concat("AS=0;");
+	concatOptionUnlessZero(optionsString, "FA", game->getFearlessAI() ? 1 : 0);	// an old build refuses it, as CP
+	// the same two ways: on writes nothing, and an old build refuses a room with either off
+	if (!game->getAutoTunneling())
+		optionsString.concat("AT=0;");
+	if (!game->getUnitRepeat())
+		optionsString.concat("UR=0;");
 	// on is the default and writes nothing, so a string without RG is the regrowing game it always was
 	if (!game->getSupplyRegrow())
 		optionsString.concat("RG=0;");
@@ -1686,12 +1813,19 @@ static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiSt
 		AsciiString str;
 		if (slot && slot->isHuman())
 		{
-			// skins need the handicap before them, at full health too
+			// skins and the player's own unit need the handicap before them, at full health too
+			const Bool hasUnit = hasUnits && slot->getUnit() != 0;
 			AsciiString tail = HandicapSlotField(slot->getHandicap());
-			if (slot->getSkins() != 0)
+			if (slot->getSkins() != 0 || hasUnit)
 			{
 				tail.format(",%d", slot->getHandicap());
 				tail.concat(TankSkin_slotField(slot->getSkins()));
+			}
+			if (hasUnit)
+			{
+				AsciiString unit;
+				unit.format(",U%d", slot->getUnit());
+				tail.concat(unit);
 			}
 
 			AsciiString tmp;  //all this data goes after name
@@ -1725,7 +1859,11 @@ static AsciiString buildGameInfoAsciiString( const GameInfo *game, const AsciiSt
 		}
 		else if (slot && slot->getState() == SLOT_OPEN)
 		{
-			str = "O:";
+			// the team its host keeps it for; an older parser reads the letter alone
+			if (slot->getTeamNumber() >= 0)
+				str.format("O%d:", slot->getTeamNumber());
+			else
+				str = "O:";
 		}
 		else if (slot && slot->getState() == SLOT_CLOSED)
 		{
@@ -1819,6 +1957,26 @@ void GameInfoDropSkins( GameInfo *game )
 			slot->setSkins(0);
 }
 
+UnsignedShort UnitFromSlotField( const char *field )
+{
+	const Int templateID = field && *field == 'U' ? atoi(field + 1) : 0;
+	return templateID > 0 && templateID <= USHRT_MAX ? (UnsignedShort)templateID : 0;
+}
+
+void GameInfoSeatUnitsFromCommandLine( GameInfo *game )
+{
+	enum { MOST_CHARACTERS = 2048 };
+	char names[ MOST_CHARACTERS ];
+	if (!findEarlyCommandLineValue( L"-seatunits", names, sizeof( names ) ))
+		return;
+	AsciiString left( names ), name;
+	for (Int i = 0; i < MAX_SLOTS && left.nextToken( &name, "," ); ++i)
+	{
+		const ThingTemplate *unit = TheThingFactory->findTemplate( name, FALSE );
+		game->getSlot( i )->setUnit( unit ? unit->getTemplateID() : 0 );
+	}
+}
+
 Bool ApplySkinRequest( GameInfo *game, GameSlot *slot, UnsignedInt64 skins )
 {
 	if (skins == slot->getSkins() || !slot->isHuman())
@@ -1866,6 +2024,10 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
   Bool startShrouded = FALSE; // the same
   Bool dayNight = FALSE; // the same, and an old replay plays with the cycle off
   Bool extremeAI = TRUE; // on unless EX says otherwise: every string before the box played the income bonus
+  Bool aiSurrender = TRUE; // on unless AS=0 disables AI surrender
+  Bool fearlessAI = FALSE; // absent = the computers wave and retreat as they always did
+  Bool autoTunneling = TRUE; // on unless AT=0
+  Bool unitRepeat = TRUE; // on unless UR=0
   Bool supplyRegrow = TRUE; // on unless RG says otherwise, as every string before the rule played
   Bool directStrikeMixed = FALSE; // the same
   Int aodLevel = AOD_LEVEL_EASY; // the same: Easy, the game every string before the setting played
@@ -2010,6 +2172,22 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     {
       extremeAI = atoi(val.str()) != 0;
     }
+    else if (key.compare("AS") == 0 )
+    {
+      aiSurrender = atoi(val.str()) != 0;
+    }
+    else if (key.compare("FA") == 0 )
+    {
+      fearlessAI = atoi(val.str()) != 0;
+    }
+    else if (key.compare("AT") == 0 )
+    {
+      autoTunneling = atoi(val.str()) != 0;
+    }
+    else if (key.compare("UR") == 0 )
+    {
+      unitRepeat = atoi(val.str()) != 0;
+    }
     else if (key.compare("RG") == 0 )
     {
       supplyRegrow = atoi(val.str()) != 0;
@@ -2041,9 +2219,10 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     else if (key.compare("SP") == 0 )
     {
       // a speed that is not one of ours refuses the string: setGameSpeedPercent would round it to a
-      // neighbour, and this machine would play another speed than the host's
+      // neighbour, and this machine would play another speed than the host's (a slow room pick, 50 or
+      // 75, is one of ours: retail's game speed on fewer ticks a wall second)
       gameSpeedPercent = atoi(val.str());
-      if (!GameSpeed_isAllowed(gameSpeedPercent))
+      if (!GameSpeed_isRoomAllowed(gameSpeedPercent))
       {
         optionsOk = FALSE;
         DEBUG_LOG(("ParseAsciiStringToGameInfo - game speed %d is not one of ours, quitting\n", gameSpeedPercent));
@@ -2262,8 +2441,12 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 							//Read the optional handicap
 							newSlot[i].setHandicap(HandicapFromSlotField(strtok_r(NULL,",",&slotPos)));
 
-							//Read the optional skin loadout; drawing only, the logic never reads it
-							newSlot[i].setSkins(TankSkin_fromSlotField(strtok_r(NULL,",",&slotPos)));
+							//Read the optional skin loadout, and a LAN player's own unit in its place or after it;
+							//drawing only, the logic never reads either
+							const char *const skins = strtok_r(NULL,",",&slotPos);
+							newSlot[i].setSkins(TankSkin_fromSlotField(skins));
+							const char *const afterSkins = strtok_r(NULL,",",&slotPos);
+							newSlot[i].setUnit(UnitFromSlotField(newSlot[i].getSkins() != 0 ? afterSkins : skins));
 						}// case 'H':
 						break;
 						case 'C':
@@ -2388,6 +2571,9 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
 						case 'O':
 						{
 							newSlot[i].setState( SLOT_OPEN );
+							const char *team = rawSlot.str() + 1;
+							if (isdigit( (UnsignedByte)*team ) && atoi( team ) < MAX_SLOTS/2)
+								newSlot[i].setTeamNumber( atoi( team ) );
 							//DEBUG_LOG(("ParseAsciiStringToGameInfo - Slot is open\n"));
 						}// case 'O':
 						break;
@@ -2450,6 +2636,10 @@ Bool ParseAsciiStringToGameInfo(GameInfo *game, AsciiString options)
     game->setStartShrouded( startShrouded );
     game->setDayNight( dayNight );
     game->setExtremeAI( extremeAI );
+    game->setAISurrender( aiSurrender );
+    game->setFearlessAI( fearlessAI );
+    game->setAutoTunneling( autoTunneling );
+    game->setUnitRepeat( unitRepeat );
     game->setSupplyRegrow( supplyRegrow );
     game->setDirectStrikeMixed( directStrikeMixed );
     game->setAodLevel( aodLevel );
@@ -2487,7 +2677,7 @@ void SkirmishGameInfo::crc( Xfer *xfer )
 // ------------------------------------------------------------------------------------------------
 void SkirmishGameInfo::xfer( Xfer *xfer )
 {
-	const XferVersion currentVersion = 24;	// 24 m_deathmatchTarget and m_deathmatchMinutes, 23 m_kothTarget and m_kothMinutes, 22 m_extremeAI, 21 m_unitLimit as Int (0 off, 1 auto, >1 fixed cap), 20 m_aodLevel, 19 m_supplyRegrow, 18 m_directStrikeMixed; 5 adds m_peaceTime, 6 m_unitLimit, 7 m_proRules, 8 m_incomeSharing, 9 m_techRespawn, 10 m_supplyPileLimit, 11 each slot's AI personality, 12 each slot's handicap, 13 a 64-bit preorder mask, 14 each slot's AI rating, 15 that rating's "none" as AI_RATING_NONE instead of -1, 16 that rating on Elo, 17 m_dayNight
+	const XferVersion currentVersion = 28;	// 28 m_autoTunneling and m_unitRepeat, 27 each slot's army as its slot field, 26 m_fearlessAI, 25 m_aiSurrender, 24 m_deathmatchTarget and m_deathmatchMinutes, 23 m_kothTarget and m_kothMinutes, 22 m_extremeAI, 21 m_unitLimit as Int (0 off, 1 auto, >1 fixed cap), 20 m_aodLevel, 19 m_supplyRegrow, 18 m_directStrikeMixed; 5 adds m_peaceTime, 6 m_unitLimit, 7 m_proRules, 8 m_incomeSharing, 9 m_techRespawn, 10 m_supplyPileLimit, 11 each slot's AI personality, 12 each slot's handicap, 13 a 64-bit preorder mask, 14 each slot's AI rating, 15 that rating's "none" as AI_RATING_NONE instead of -1, 16 that rating on Elo, 17 m_dayNight
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2551,7 +2741,7 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 		xfer->xferInt(&startPos);
 
 		Int playerTemplate=m_slot[slot]->getPlayerTemplate();
-		xfer->xferInt(&playerTemplate);
+		xferPlayerTemplate(xfer, version, &playerTemplate);
 
 		Int teamNumber=m_slot[slot]->getTeamNumber();
 		xfer->xferInt(&teamNumber);
@@ -2563,7 +2753,7 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
 		xfer->xferInt(&origStartPos);
 
  		Int origPlayerTemplate=m_slot[slot]->getOriginalPlayerTemplate();
-		xfer->xferInt(&origPlayerTemplate);
+		xferPlayerTemplate(xfer, version, &origPlayerTemplate);
 
 		Int persona = m_slot[slot]->getAIPersonality();
 		if (version >= 11)
@@ -2761,6 +2951,35 @@ void SkirmishGameInfo::xfer( Xfer *xfer )
   {
     m_deathmatchTarget = 0;
     m_deathmatchMinutes = DEATHMATCH_MINUTES_ROOM;
+  }
+
+  if ( version >= 25 )
+  {
+    xfer->xferBool( &m_aiSurrender );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_aiSurrender = TRUE;
+  }
+
+  if ( version >= 26 )
+  {
+    xfer->xferBool( &m_fearlessAI );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_fearlessAI = FALSE;	// a save from before the box played the waves it always did
+  }
+
+  if ( version >= 28 )
+  {
+    xfer->xferBool( &m_autoTunneling );
+    xfer->xferBool( &m_unitRepeat );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_autoTunneling = TRUE;
+    m_unitRepeat = TRUE;
   }
 
 }  // end xfer

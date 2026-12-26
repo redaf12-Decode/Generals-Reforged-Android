@@ -57,6 +57,11 @@ android {
         // on.  Both are the names the engine's online client already reads from its environment.
         buildConfigField("String", "ONLINE_API", "\"${envValue("ZH_ONLINE_API")}\"")
         buildConfigField("String", "ONLINE_LOGIN", "\"${envValue("ZH_ONLINE_LOGIN")}\"")
+        // Where the update check reads the published release file.  Unset is the normal case: the
+        // launcher then reads the releases repository it is published from (UpdateSource.DEFAULT_URL),
+        // so neither a build nor a player has to name an address.  A distributor points this at their
+        // own file with ZH_UPDATE_URL instead of changing the code.
+        buildConfigField("String", "UPDATE_JSON_URL", "\"${envValue("ZH_UPDATE_URL")}\"")
 
         ndk {
             abiFilters.add("arm64-v8a")

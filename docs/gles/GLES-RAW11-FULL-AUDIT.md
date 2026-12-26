@@ -38,7 +38,7 @@
 |---|---|
 | `ZH_GLES_PROGRAM_CACHE=0` | إيقاف ذاكرة البرامج |
 | `ZH_GLES_INVALIDATE=0` | إيقاف invalidate |
-| `ZH_GLES_FPS_CAP=0` | إلغاء سقف 60 إطاراً (لقياس السقف الحقيقي) |
+| `ZH_GLES_FPS_CAP=0` | **أُزيل**: لم يبق سقف داخل جهاز GLES؛ الحد في المحرك وحده (`docs/PICTURE-LIMIT-AND-PACING.md`) |
 
 ## ما يجب قياسه في السجل الجديد
 

@@ -30,6 +30,8 @@
 #include "Common/GameLOD.h"
 #include "Common/GlobalData.h"
 #include "Common/UserPreferences.h"
+#include "GameClient/InGameUI.h"
+#include "GameClient/MatchMessages.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/PlayerColorScheme.h"
 #include "GameClient/View.h"
@@ -60,9 +62,7 @@ static void set_m_cameraBoundaryMargin( Int value )
 	}
 }
 OPTION_BOOL_ACCESSORS( m_edgeScrollInWindowedMode )
-OPTION_BOOL_ACCESSORS( m_snapCameraRotateTo45 )
 OPTION_BOOL_ACCESSORS( m_gridBuildPlacement )
-OPTION_BOOL_ACCESSORS( m_snapBuildPlacementTo45 )
 OPTION_BOOL_ACCESSORS( m_snapBuildToNeighbour )
 OPTION_BOOL_ACCESSORS( m_nudgeBuildPlacement )
 OPTION_BOOL_ACCESSORS( m_zoomToCursor )
@@ -71,6 +71,7 @@ OPTION_INT_ACCESSORS( m_touchDragSpeed )
 OPTION_INT_ACCESSORS( m_announcerVolume )	// ModeAnnouncer reads it as each line starts
 OPTION_BOOL_ACCESSORS( m_isometricCamera )
 OPTION_BOOL_ACCESSORS( m_cameraShake )
+OPTION_BOOL_ACCESSORS( m_screenFlashes )
 OPTION_BOOL_ACCESSORS( m_startAtMaxZoom )
 
 // This catalog loads before there is a mouse, so the value waits in GlobalData and Mouse::parseIni
@@ -125,12 +126,24 @@ static void set_missionGameSpeed( Int level )
 	TheWritableGlobalData->m_missionGameSpeedPercent = PLAYER_GAME_SPEED_PERCENTS[ level ];
 }
 OPTION_BOOL_ACCESSORS( m_formationDrag )
+OPTION_INT_ACCESSORS( m_evacuateOrder )
 OPTION_BOOL_ACCESSORS( m_buildWithoutWorker )
 OPTION_BOOL_ACCESSORS( m_chromaLighting )
 OPTION_INT_ACCESSORS( m_bloomIntensity )
 OPTION_INT_ACCESSORS( m_menuTransitionSpeed )
 OPTION_INT_ACCESSORS( m_textureFilterMode )
 OPTION_INT_ACCESSORS( m_anisotropyLevel )
+OPTION_INT_ACCESSORS( m_renderScale )
+OPTION_INT_ACCESSORS( m_upscaler )
+OPTION_INT_ACCESSORS( m_sharpening )
+OPTION_INT_ACCESSORS( m_sunSize )
+OPTION_INT_ACCESSORS( m_tracedLightResolution )
+OPTION_INT_ACCESSORS( m_lightBounces )
+OPTION_INT_ACCESSORS( m_graphicsApi )
+OPTION_INT_ACCESSORS( m_lowLatency )
+OPTION_BOOL_ACCESSORS( m_frameGeneration )
+OPTION_BOOL_ACCESSORS( m_rayDenoiser )
+OPTION_INT_ACCESSORS( m_depthOfField )
 OPTION_INT_ACCESSORS( m_windowMode )
 OPTION_INT_ACCESSORS( m_fullscreenScaling )
 OPTION_INT_ACCESSORS( m_msaaLevel )
@@ -152,12 +165,24 @@ OPTION_INT_ACCESSORS( m_healthBarColors )
 // The keys follow the layout and the Grid Keys box (hotkeySchemeFor).  Options.ini's lines, the menu's
 // Accept and Defaults all come through these two, in either order, so the scheme in force is always the
 // one the pair names.
-static Int get_m_hudLayout( void ) { return TheGlobalData->m_hudLayout; }
+// A run with mods plays the Classic bar whatever the player picked (the owner's, 2026-12-21): the pick
+// stays in Options.ini for the next run without mods, and the bar in force is Classic.
+static Int s_hudLayoutPicked = HUD_LAYOUT_CLASSIC;
+static Int get_m_hudLayout( void ) { return TheGlobalData->m_mods.empty() ? TheGlobalData->m_hudLayout : s_hudLayoutPicked; }
 static void set_m_hudLayout( Int value )
 {
-	TheWritableGlobalData->m_hudLayout = value;
-	TheWritableGlobalData->m_hotkeyScheme = hotkeySchemeFor( value, TheGlobalData->m_gridKeys );
+	s_hudLayoutPicked = value;
+	const Int layout = TheGlobalData->m_mods.empty() ? value : (Int)HUD_LAYOUT_RETAIL;
+	TheWritableGlobalData->m_hudLayout = layout;
+	TheWritableGlobalData->m_hotkeyScheme = hotkeySchemeFor( layout, TheGlobalData->m_gridKeys );
 }
+
+void OptionsCatalog_holdHudLayoutForMods( void )
+{
+	set_m_hudLayout( s_hudLayoutPicked );
+}
+static Int get_m_groupProduction( void ) { return TheGlobalData->m_groupProduction ? 1 : 0; }
+static void set_m_groupProduction( Int value ) { TheWritableGlobalData->m_groupProduction = value != 0; }
 static Int get_m_gridKeys( void ) { return TheGlobalData->m_gridKeys ? 1 : 0; }
 static void set_m_gridKeys( Int value )
 {
@@ -170,14 +195,46 @@ OPTION_INT_ACCESSORS( m_textLanguage )
 OPTION_BOOL_ACCESSORS( m_showOrderLines )
 OPTION_BOOL_ACCESSORS( m_aircraftAltitudeLine )
 OPTION_BOOL_ACCESSORS( m_selectionOutlines )
+OPTION_BOOL_ACCESSORS( m_unitContrast )
 OPTION_BOOL_ACCESSORS( m_showNetBox )
 OPTION_INT_ACCESSORS( m_incomeReadout )
 OPTION_INT_ACCESSORS( m_minimapSize )
 OPTION_BOOL_ACCESSORS( m_showEmptyBuildingPips )
 OPTION_BOOL_ACCESSORS( m_showAllyViews )
+
+// A box on Options > Interface > Notifications: ticked while none of its bits is in the muted mask.
+#define OPTION_UNMUTED_ACCESSORS( name, field, bits )																					\
+	static Int get_##name( void ) { return ( TheGlobalData->field & ( bits ) ) == 0 ? 1 : 0; }	\
+	static void set_##name( Int value )																													\
+	{																																														\
+		if( value != 0 )																																					\
+			TheWritableGlobalData->field &= ~( bits );																							\
+		else																																											\
+			TheWritableGlobalData->field |= ( bits );																								\
+	}
+OPTION_UNMUTED_ACCESSORS( FeedDefeated, m_mutedNotes, 1u << NOTE_DEFEATED | 1u << NOTE_LEFT )
+OPTION_UNMUTED_ACCESSORS( FeedBuilt, m_mutedNotes, 1u << NOTE_BUILT )
+OPTION_UNMUTED_ACCESSORS( FeedReady, m_mutedNotes, 1u << NOTE_READY )
+OPTION_UNMUTED_ACCESSORS( FeedFired, m_mutedNotes, 1u << NOTE_FIRED )
+OPTION_UNMUTED_ACCESSORS( FeedPower, m_mutedNotes, 1u << NOTE_USED )
+OPTION_UNMUTED_ACCESSORS( FeedRank, m_mutedNotes, 1u << NOTE_RANK )
+OPTION_UNMUTED_ACCESSORS( FeedHero, m_mutedNotes, 1u << NOTE_LOST )
+OPTION_UNMUTED_ACCESSORS( FeedCaptured, m_mutedNotes, 1u << NOTE_CAPTURED )
+OPTION_UNMUTED_ACCESSORS( FeedBounty, m_mutedNotes, 1u << NOTE_BOUNTY )
+OPTION_UNMUTED_ACCESSORS( FeedMoney, m_mutedNotes, 1u << NOTE_MONEY )
+OPTION_UNMUTED_ACCESSORS( FeedBuilders, m_mutedNotes, 1u << NOTE_NO_DOZER | 1u << NOTE_NO_WORKER )
+OPTION_UNMUTED_ACCESSORS( PingLook, m_mutedPings, 1u << SIGNAL_ATTENTION )
+OPTION_UNMUTED_ACCESSORS( PingAttack, m_mutedPings, 1u << SIGNAL_ATTACK )
+OPTION_UNMUTED_ACCESSORS( PingHelp, m_mutedPings, 1u << SIGNAL_HELP )
+OPTION_UNMUTED_ACCESSORS( PingDefend, m_mutedPings, 1u << SIGNAL_DEFEND )
+OPTION_UNMUTED_ACCESSORS( PingScout, m_mutedPings, 1u << SIGNAL_SCOUT )
+OPTION_UNMUTED_ACCESSORS( PingEnemy, m_mutedPings, 1u << SIGNAL_ENEMY )
+OPTION_UNMUTED_ACCESSORS( PingDanger, m_mutedPings, 1u << SIGNAL_DANGER )
+OPTION_UNMUTED_ACCESSORS( PingOnMyWay, m_mutedPings, 1u << SIGNAL_ON_MY_WAY )
 OPTION_BOOL_ACCESSORS( m_hitFlash )
 OPTION_BOOL_ACCESSORS( m_damageNumbers )
 OPTION_BOOL_ACCESSORS( m_classicTargetMarkers )
+OPTION_INT_ACCESSORS( m_productionBadge )
 OPTION_BOOL_ACCESSORS( m_idleWorkerCamera )
 OPTION_BOOL_ACCESSORS( m_useShadowVolumesForSkins )
 OPTION_BOOL_ACCESSORS( m_shadowsForProjectiles )
@@ -194,9 +251,32 @@ OPTION_BOOL_ACCESSORS( m_waterFoam )
 OPTION_BOOL_ACCESSORS( m_cleanFftWater )
 OPTION_BOOL_ACCESSORS( m_mapAwareWaveHeading )
 OPTION_BOOL_ACCESSORS( m_underwaterClarity )
-OPTION_BOOL_ACCESSORS( m_groundFoliage )
+static Int get_foliageQuality( void )
+{
+	const GlobalData *data = TheGlobalData;
+	if( data->m_lushFoliage )
+		return FOLIAGE_QUALITY_ULTRA;
+	if( data->m_leafLightingMotion )
+		return FOLIAGE_QUALITY_HIGH;
+	if( data->m_enhancedGrass )
+		return FOLIAGE_QUALITY_MEDIUM;
+	return data->m_groundFoliage ? FOLIAGE_QUALITY_LOW : FOLIAGE_QUALITY_OFF;
+}
+
+static void set_foliageQuality( Int step )
+{
+	GlobalData *data = TheWritableGlobalData;
+	data->m_groundFoliage = step >= FOLIAGE_QUALITY_LOW;
+	data->m_enhancedGrass = step >= FOLIAGE_QUALITY_MEDIUM;
+	data->m_enhancedTrees = step >= FOLIAGE_QUALITY_HIGH;
+	data->m_leafLightingMotion = step >= FOLIAGE_QUALITY_HIGH;
+	data->m_lushFoliage = step >= FOLIAGE_QUALITY_ULTRA;
+}
+
 OPTION_BOOL_ACCESSORS( m_terrainRelief )
+OPTION_BOOL_ACCESSORS( m_snowCover )
 OPTION_BOOL_ACCESSORS( m_ragdoll )
+OPTION_BOOL_ACCESSORS( m_keepWrecks )
 OPTION_BOOL_ACCESSORS( m_groundMarks )
 OPTION_BOOL_ACCESSORS( m_firelight )
 OPTION_BOOL_ACCESSORS( m_hemiAmbient )
@@ -224,11 +304,16 @@ unsigned msaaSamplesForLevel( Int level )
 }
 
 //-----------------------------------------------------------------------------
+Bool phoneOptionsThisRun( void )
+{
+	return phoneOptionsOn( phoneBuildIsAPhone(), TheGlobalData != NULL && TheGlobalData->m_touchControls );
+}
+
+//-----------------------------------------------------------------------------
 static const Int TheFrameRateLimits[ FRAME_RATE_LIMIT_COUNT ] = { 0, 240, 144, 120, 60, 180, 165, 30 };
-// the combo box's order, entry to level: Off, 240, 180, 165, 144, 120, 60, and the phone's 30, which the
-// desktop box leaves off its end (clampOptionValue reads a stored 30 there as 60)
+// the combo box's order, entry to level: Off, 240, 180, 165, 144, 120, 60 (30 is the phone's, below)
 static const Int TheFrameRateLimitEntries[ FRAME_RATE_LIMIT_COUNT ] = { 0, 1, 5, 6, 2, 3, 4, 7 };
-// the phone's box: 60 and 30
+// the phone's box: 60 and 30 only, fastest first
 static const Int ThePhoneFrameRateLimitEntries[] = { FRAME_RATE_LIMIT_60, FRAME_RATE_LIMIT_30 };
 
 Int frameRateLimitForLevel( Int level )
@@ -241,23 +326,32 @@ Int frameRateLimitForLevel( Int level )
 // the Smoke box's order, entry to level: Off, Original, Thick, Very Thick
 static const Int TheSmokeEntries[ SMOKE_LEVEL_COUNT ] = { SMOKE_LEVEL_OFF, 0, 1, 2 };
 
+// the HudLayout box's order, entry to layout: Reforged, Classic, Key Grid; 1 is no layout any more
+static const Int TheHudLayoutEntries[] = { HUD_LAYOUT_CLASSIC, HUD_LAYOUT_RETAIL, HUD_LAYOUT_GRID };
+
 /// the rows whose box lists their levels in an order of its own, or NULL
 static const Int *optionEntryOrder( const OptionDef& def, Int *count )
 {
 	if( strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
 	{
-		if( TheGlobalData && TheGlobalData->m_touchControls )
+		if( phoneOptionsThisRun() )
 		{
 			*count = (Int)( sizeof( ThePhoneFrameRateLimitEntries ) / sizeof( ThePhoneFrameRateLimitEntries[ 0 ] ) );
 			return ThePhoneFrameRateLimitEntries;
 		}
-		*count = FRAME_RATE_LIMIT_COUNT;
+		// not the whole array: its last row is 30, the phone's, and a desktop's box has no line for it
+		*count = FRAME_RATE_LIMIT_COUNT - 1;
 		return TheFrameRateLimitEntries;
 	}
 	if( strcmp( def.iniKey, "Smoke" ) == 0 )
 	{
 		*count = SMOKE_LEVEL_COUNT;
 		return TheSmokeEntries;
+	}
+	if( strcmp( def.iniKey, "HudLayout" ) == 0 )
+	{
+		*count = (Int)( sizeof( TheHudLayoutEntries ) / sizeof( TheHudLayoutEntries[ 0 ] ) );
+		return TheHudLayoutEntries;
 	}
 	return NULL;
 }
@@ -283,6 +377,12 @@ Int optionValueForEntry( const OptionDef& def, Int entry )
 	if( order )
 		return entry >= 0 && entry < count ? order[ entry ] : 0;
 	return def.lo + entry;
+}
+
+Int optionEntryCount( const OptionDef& def )
+{
+	Int count = 0;
+	return optionEntryOrder( def, &count ) ? count : def.hi - def.lo + 1;
 }
 
 //-----------------------------------------------------------------------------
@@ -428,23 +528,16 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_edgeScrollInWindowedMode, set_m_edgeScrollInWindowedMode },
 
-	// On Options > Controls in both interfaces, with the three building placement rows below it, and
-	// all four off until ticked.  Their keys are new: the old ones (SnapCameraRotateTo45,
-	// GridBuildPlacement, SnapBuildPlacementTo45) sit in every Options.ini saved while they defaulted
-	// on, as a "yes" nobody chose, and would have kept the snaps on.  GameData.ini keeps the old names.
-	{ "CameraSnapTo45",						OPT_WND( "CheckSnapCamera45" ), "GUI:SnapCamera45",
-		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_snapCameraRotateTo45, set_m_snapCameraRotateTo45 },
-
+	// On Options > Controls in both interfaces, with the building placement rows below it, all off
+	// until ticked.  The key is new: the old one (GridBuildPlacement) sits in every Options.ini saved
+	// while it defaulted on, as a "yes" nobody chose.  GameData.ini keeps the old name.  The two 45
+	// degree boxes went with GitHub #292 and #300: Ctrl held is the 45 degree step for the camera and
+	// a dragged building alike, and an old CameraSnapTo45 or BuildSnapTo45 line is a key nothing reads.
 	// Off, a structure goes wherever the cursor is and the white grid lines under the ghost go
 	// with it; the red wash over cells nothing can stand on stays (W3DInGameUI::drawBuildGrid).
 	{ "BuildGrid",								OPT_WND( "CheckGridBuild" ), "GUI:GridBuild",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_gridBuildPlacement, set_m_gridBuildPlacement },
-
-	{ "BuildSnapTo45",						OPT_WND( "CheckSnapBuild45" ), "GUI:SnapBuild45",
-		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_snapBuildPlacementTo45, set_m_snapBuildPlacementTo45 },
 
 	// InGameUI::snapPlacementToNeighbour: a structure dropped within a few cells of another lands
 	// flush against its edge.
@@ -475,12 +568,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_INT, APPLY_LIVE, 25, 300,
 		get_m_zoomSpeed, set_m_zoomSpeed },
 
-	// How far two fingers dragging the map slide the camera, in percent of their own way: 100 keeps the
-	// ground under them, 200 crosses the map twice as fast.  TouchControls' gesture reads it every frame;
-	// the row shows only under touch (OptionsMenu.cpp's hidePhoneRows).  Client only.  On Options > Controls.
-	{ "TouchDragSpeed",						OPT_WND( "SliderTouchDragSpeed" ), "GUI:TouchDragSpeed",
-		OPTION_INT, APPLY_LIVE, 50, 200,
-		get_m_touchDragSpeed, set_m_touchDragSpeed },
+    // How far two fingers dragging the map slide the camera, in percent of their own way: 100 keeps the
+    // ground under them, 200 crosses the map twice as fast.  TouchControls' gesture reads it every frame;
+    // only the touch menus' layout carries its slider, so the desktop's Options menu shows no row for it.
+    // Client only.  On Options > Controls.
+    { "TouchDragSpeed",                                             OPT_WND( "SliderTouchDragSpeed" ), "GUI:TouchDragSpeed",
+            OPTION_INT, APPLY_LIVE, 50, 200,
+            get_m_touchDragSpeed, set_m_touchDragSpeed },
 
 	// The battlefield from far off down a narrow cone, so a unit is the same size wherever it
 	// stands on the screen.  The heading stays the player's.  On Options > Controls.
@@ -493,6 +587,13 @@ const OptionDef TheOptionCatalog[] =
 	{ "CameraShake",							OPT_WND( "CheckCameraShake" ), "GUI:CameraShake",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_cameraShake, set_m_cameraShake },
+
+	// Issue 313: Eastern Everglades and Rocky Rampage fake their lightning with a map script's white
+	// additive fade, and the missions use it for blasts.  Off, W3DStatusCircle draws no additive fade;
+	// the logic never reads the fade, so it is the player's own.  On Options > Controls by Camera Shake.
+	{ "ScreenFlashes",						OPT_WND( "CheckScreenFlashes" ), "GUI:ScreenFlashes",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_screenFlashes, set_m_screenFlashes },
 
 	// A match opens as far out as the wheel goes, or 300 over the ground (View::setZoomToStart).
 	// Read when the map loads, so it counts from the next match.  On Options > Controls in both
@@ -595,6 +696,12 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_formationDrag, set_m_formationDrag },
 
+	// Whether a vehicle transport's Evacuate asks for a spot to unload at or empties it where it stands
+	// (the owner, 2026-12-23).  Alt does the other.  On Options > Controls.
+	{ "EvacuateOrder",						OPT_WND( "ComboBoxEvacuateOrder" ), "GUI:EvacuateOrder",
+		OPTION_ENUM, APPLY_LIVE, 0, EVACUATE_ORDER_COUNT - 1,
+		get_m_evacuateOrder, set_m_evacuateOrder },
+
 	// With nothing selected the command bar shows one of your builders' buildings, and a structure put
 	// down from it goes to the idle builder nearest the site.  Client only: the logic already hands a
 	// placement with no qualifying selected builder to one (MSG_DOZER_CONSTRUCT), so off only takes
@@ -619,20 +726,84 @@ const OptionDef TheOptionCatalog[] =
 
 	// 0 bilinear, 1 trilinear, 2 anisotropic. Retail shipped bilinear with point mip selection,
 	// which is a 2003 fill-rate budget and is why distant ground shimmers; 0 is the default, and 2 is
-	// what the presets from Medium up fill in. The filter table is built when the device is made, and W3DDisplay::init is the only place
-	// that hands this value to WW3D2 - a reset from the display page does not push it again - so it
-	// waits for the next launch.  A combo box on the Graphics page; stored as the same decimal the
-	// hand-edited key always was.
+	// what the presets from Medium up fill in. WW3D2 cannot see GlobalData, so W3DDisplay::draw
+	// compares this with the mode it last pushed and rebuilds the filter table when they differ
+	// (followTextureFilter): a change shows on the next picture.  A combo box on the Graphics page;
+	// stored as the same decimal the hand-edited key always was.
 	{ "TextureFilter",						OPT_WND( "ComboBoxTextureFilter" ), "GUI:TextureFilter",
-		OPTION_ENUM, APPLY_RESTART, 0, TEXTURE_FILTER_MODE_COUNT - 1,
+		OPTION_ENUM, APPLY_LIVE, 0, TEXTURE_FILTER_MODE_COUNT - 1,
 		get_m_textureFilterMode, set_m_textureFilterMode },
 
 	// Samples anisotropic filtering may take. 0 means whatever the card offers, capped at 16, and
 	// asking for more than the card has still gets you the card's answer. Only read when the filter
-	// above is anisotropic.  The slider beside the filter box; pushed in by W3DDisplay::init with it.
+	// above is anisotropic.  The slider beside the filter box; followed with it.
 	{ "Anisotropy",								OPT_WND( "SliderAnisotropy" ), "GUI:Anisotropy",
-		OPTION_INT, APPLY_RESTART, 0, 16,
+		OPTION_INT, APPLY_LIVE, 0, 16,
 		get_m_anisotropyLevel, set_m_anisotropyLevel },
+
+	// Percent of the screen's width and height the world is drawn at; the post chain scales it up
+	// and the interface stays sharp over it.  100 is the screen's own size and the default.  Direct3D
+	// 11 only: W3DDisplay::draw hands it to the device every frame, which takes it at the top of the
+	// next one.  The slider under MSAA on the Graphics page.
+	{ "RenderScale",							OPT_WND( "SliderRenderScale" ), "GUI:RenderScale",
+		OPTION_INT, APPLY_LIVE, 50, 100,
+		get_m_renderScale, set_m_renderScale },
+
+	// How the world drawn below 100 comes up to the screen: a bilinear stretch, AMD's FidelityFX
+	// Super Resolution 1 edge adaptive upsampling, about 0.1 ms more at 1080p, or NVIDIA's DLSS Super
+	// Resolution on an RTX card, which also runs at 100 as anti-aliasing (EASU where it cannot).
+	// Direct3D 11 only, read by the post chain every frame (pushDirect3D11Post).
+	{ "Upscaler",									OPT_WND( "ComboBoxUpscaler" ), "GUI:Upscaler",
+		OPTION_ENUM, APPLY_LIVE, 0, UPSCALER_COUNT - 1,
+		get_m_upscaler, set_m_upscaler },
+
+	// Depth of field after the tone curve (dx11post.cpp): a lens focused on the screen's centre while
+	// the interface is away (a script's letterbox, -cinema, the freecam, the menu's map), and at
+	// Tilt-Shift a light blur over the top and bottom of the screen in play as well.  Direct3D 11,
+	// read every frame (pushDirect3D11Post); nothing under Classic, which runs no chain.
+	{ "DepthOfField",								OPT_WND( "ComboBoxDepthOfField" ), "GUI:DepthOfField",
+		OPTION_ENUM, APPLY_LIVE, 0, DEPTH_OF_FIELD_COUNT - 1,
+		get_m_depthOfField, set_m_depthOfField },
+
+	// The post chain's sharpen in hundredths: 0 leaves the picture as drawn, 35 is the amount it
+	// always ran at.  Under a render scale it runs after the upscale.  Over a multisampled scene the
+	// pass is a fixed soften in FXAA's place and this does not reach it.
+	{ "Sharpening",								OPT_WND( "SliderSharpening" ), "GUI:Sharpening",
+		OPTION_INT, APPLY_LIVE, 0, 100,
+		get_m_sharpening, set_m_sharpening },
+
+	// The sun's disc in tenths of a degree, read by the Ray Traced shadow level alone: a shadow is
+	// hard at its caster's foot and spreads by this angle times the gap.  23 is the 0.04 radians the
+	// trace was written with; the real sun is about 5.
+	{ "SunSize",										OPT_WND( "SliderSunSize" ), "GUI:SunSize",
+		OPTION_INT, APPLY_LIVE, 5, 50,
+		get_m_sunSize, set_m_sunSize },
+
+	// The Ray Traced level's point light rays and occlusion rays, in hundredths of the screen: at 100
+	// a light casts one ray for every two by two pixels and every half size pixel traces its occlusion
+	// each frame; at 50 a ray covers four by four and the occlusion's pixels take turns in fours; at 25
+	// eight by eight and sixteens.  The sun's own shadow is traced at every pixel whatever this says.
+	{ "TracedLightResolution",				OPT_WND( "SliderTracedLightResolution" ), "GUI:TracedLightResolution",
+		OPTION_INT, APPLY_LIVE, 25, 100,
+		get_m_tracedLightResolution, set_m_tracedLightResolution },
+
+	// The Ray Traced level's bounce light: 0 off, else the surfaces one path a half size pixel may
+	// strike before it gives up (dx11raybounce.cpp).  One is the screen's light spilling onto what faces it.
+	{ "LightBounces",								OPT_WND( "SliderLightBounces" ), "GUI:LightBounces",
+		OPTION_INT, APPLY_LIVE, 0, 8,
+		get_m_lightBounces, set_m_lightBounces },
+
+	// The bounce light filtered three times across what the depth says is one surface, and spread
+	// to the full screen by depth instead of bilinear (dx11raybounce.cpp).  Nothing without bounces.
+	{ "RayDenoiser",								OPT_WND( "CheckRayDenoiser" ), "GUI:RayDenoiser",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_rayDenoiser, set_m_rayDenoiser },
+
+	// Direct3D 11 or Direct3D 9, from the next start: the menu's -d3d9.  W3DDisplay::init reads it
+	// once, before the device is made; -d3d9 on the command line still wins for its run.
+	{ "GraphicsApi",								OPT_WND( "ComboBoxGraphicsApi" ), "GUI:GraphicsApi",
+		OPTION_ENUM, APPLY_RESTART, 0, GRAPHICS_API_COUNT - 1,
+		get_m_graphicsApi, set_m_graphicsApi },
 
 	// Five rows used to sit here: the placement range ring, workers returning to supply, detailed
 	// build tooltips, the HUD overlay and replay archiving.  Every one of them is now on for
@@ -680,11 +851,29 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_DEVICE_RESET, 0, 1,
 		get_m_vsync, set_m_vsync },
 
+	// NVIDIA Reflex on a GeForce, AMD Anti-Lag 2 on a Radeon: the driver holds the top of each pass
+	// back by as long as the GPU is behind, so the input read after it reaches the next picture.  On
+	// with Boost keeps a GeForce's clocks up as well; Anti-Lag 2 has no boost and takes it as On.
+	// Nothing on other cards or under -d3d9.  Read every pass (W3DDisplay::waitForFrameQueue).
+	{ "LowLatency",								OPT_WND( "ComboBoxLowLatency" ), "GUI:LowLatency",
+		OPTION_ENUM, APPLY_LIVE, 0, 2,
+		get_m_lowLatency, set_m_lowLatency },
+
+	// A picture between every two the world draws: this frame's world moved back half along the
+	// camera's motion vectors, with this frame's interface over it, presented before it.  With VSync
+	// each picture takes a refresh; without, the newer waits half the frames' spacing.  Units move
+	// in steps of the drawn frames, since the vectors carry the camera alone.  Read every pass.
+	{ "FrameGeneration",					OPT_WND( "CheckFrameGeneration" ), "GUI:FrameGeneration",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_frameGeneration, set_m_frameGeneration },
+
 	// A ceiling on the pictures a second, for a card that runs hot drawing hundreds of them (GitHub
 	// #149).  GameEngine::execute waits out the rest of each picture's time after the present; the
 	// logic is paced by its own clock and the cap never goes under the logic's rate.  Off is the
 	// uncapped picture in a match; the shell and its menus hold 60 under Off (#153) and the picked
-	// limit otherwise.
+	// limit otherwise.  The phone's box is 60 and 30 alone - both renderers present at the one rate
+	// Picture_Rate_For gives - so a desktop's box stops before the 30 row (optionEntryCount) and a
+	// file that says 30 reads as 60 there (clampOptionValue).
 	{ "FrameRateLimit",						OPT_WND( "ComboBoxFrameRateLimit" ), "GUI:FrameRateLimit",
 		OPTION_ENUM, APPLY_LIVE, 0, FRAME_RATE_LIMIT_COUNT - 1,
 		get_m_frameRateLimit, set_m_frameRateLimit },
@@ -782,13 +971,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_ENUM, APPLY_LIVE, 0, HEALTH_BAR_COLORS_COUNT - 1,
 		get_m_healthBarColors, set_m_healthBarColors },
 
-	// Where the in-game interface sits: 0 Classic, the bar along the bottom, 1 the Red Alert style
-	// sidebar down the right with a command strip under the world (docs/plans/HUD-SIDEBAR-LAYOUT.md),
-	// 2 the same bar with the fork's pieces left off (HUD_LAYOUT_RETAIL, shown as Classic; 0 is shown
-	// as Reforged), 3 the Reforged bar with its commands as a keyboard (HUD_LAYOUT_GRID, Key Grid).
+	// Where the in-game interface sits: 0 Classic, the bar along the bottom, shown as Reforged; 1 was
+	// the Red Alert style sidebar and reads as 0 since 2026-12-12 (clampOptionValue); 2 the same bar
+	// with the fork's pieces left off (HUD_LAYOUT_RETAIL, shown as Classic), 3 the Reforged bar with its
+	// commands as a keyboard (HUD_LAYOUT_GRID, Key Grid).  The box lists 0, 2 and 3 (optionEntryOrder).
 	// Read as the bar is laid out, so Accept builds the shell and the bar again, in a match too.
 	// Every menu is fitted; MenuLayout, HudScale and the old InterfaceStyle are gone for good.  The
-	// layout brings its keys too, Classic's, Red Alert's or Key Grid's (set_m_hudLayout); HotkeyScheme
+	// layout brings its keys too, Classic's or Key Grid's (set_m_hudLayout); HotkeyScheme
 	// was a row of its own until 2026-11-16, and a line left from then is a key nothing reads.
 	{ "HudLayout",								OPT_WND( "ComboBoxHudLayout" ), "GUI:HudLayout",
 		OPTION_ENUM, APPLY_SHELL_REBUILD, 0, HUD_LAYOUT_COUNT - 1,
@@ -797,12 +986,20 @@ const OptionDef TheOptionCatalog[] =
 	// Grid Keys, Age of Empires IV's grid hotkeys (the owner's, 2026-11-27): every command button
 	// pressed by where it stands.  Under Key Grid that is its place's letter (HOTKEY_SCHEME_GRID); on the
 	// other layouts the bar's window slots, Q W E R T Y U over A S D F G H J (HotKeyManager's
-	// commandBarGridKey, what Hotkeys.ini's CommandBarGrid block turns on too).  Off by default; the menu
-	// ticks it when Key Grid is picked and clears it when another layout is (OptionsMenuHotkeys.cpp).
+	// commandBarGridKey, what Hotkeys.ini's CommandBarGrid block turns on too).  Off by default; the menu,
+	// where the box stands on the Hotkeys page since 2026-12-22, ticks it when Key Grid is picked and
+	// clears it when another layout is (OptionsMenuHotkeys.cpp).
 	// After HudLayout, so both lines are read before the scheme is used.  Client only.
 	{ "GridKeys",									OPT_WND( "CheckGridKeys" ), "GUI:GridKeys",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_gridKeys, set_m_gridKeys },
+
+	// Building into a squad (the owner's, 2026-12-12: off by default): the group panel's build tray for
+	// a squad picked by its number and Key Grid's squad deck.  Off, a number
+	// key only selects and every unit comes out into no squad (GroupPanel_queueUnit).  Client only.
+	{ "GroupProduction",					OPT_WND( "CheckGroupProduction" ), "GUI:GroupProduction",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_groupProduction, set_m_groupProduction },
 
 	// How wide the interface may spread, for either layout: the whole screen, or a centred 21:9 or
 	// 16:9 area on a screen wider than that, the world still drawn edge to edge (HudAreaForScreen).
@@ -841,6 +1038,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_selectionOutlines, set_m_selectionOutlines },
 
+	// Units' paint with more colour and contrast than the ground under them.  The scene reads it for
+	// every unit it draws, so the box shows at once.  Off under Classic graphics and -d3d9.  No quality
+	// row: like the behind-buildings marker it is there to read the battlefield.
+	{ "UnitContrast",							OPT_WND( "CheckUnitContrast" ), "GUI:UnitContrast",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_unitContrast, set_m_unitContrast },
+
 	// The box in the top right corner: the match clock, the frame rates and, in a network game, the
 	// connection.  Off, the superweapon timers move up into the corner it leaves.  A key of its own
 	// and not ShowHudOverlay, which left this catalog on purpose: an Options.ini from before that
@@ -860,6 +1064,8 @@ const OptionDef TheOptionCatalog[] =
 	// bar's bottom left corner, the rest of the bar staying as it is, so a map wider than the room
 	// beside it is letterboxed as before.  ControlBar::update refits it when the value moves, so
 	// Accept in a match shows it at once.  100 is the bar as it always was.  On Options > Interface.
+	// Key Grid's deck stands beside its glass, so there the keys move right as the glass grows, and 200
+	// is as much of double as there is room for (KeyGrid_glassForSize).
 	{ "MinimapSize",							OPT_WND( "SliderMinimapSize" ), "GUI:MinimapSize",
 		OPTION_INT, APPLY_LIVE, 100, 200,
 		get_m_minimapSize, set_m_minimapSize },
@@ -877,6 +1083,67 @@ const OptionDef TheOptionCatalog[] =
 	{ "AllyViews",								OPT_WND( "CheckAllyViews" ), "GUI:AllyViews",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_showAllyViews, set_m_showAllyViews },
+
+	// Options > Interface > Notifications.  A Feed row leaves its plate out of the match feed, a Ping row
+	// lets the ping arrive without its sound, mark and chat line staying.  All on, the game as it plays
+	// without them; client only, so two players in one match can differ.
+	{ "FeedDefeated",							OPT_WND( "CheckFeedDefeated" ), "GUI:NoticeDefeated",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedDefeated, set_FeedDefeated },
+	{ "FeedBuilt",								OPT_WND( "CheckFeedBuilt" ), "GUI:NoticeBuilt",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedBuilt, set_FeedBuilt },
+	{ "FeedReady",								OPT_WND( "CheckFeedReady" ), "GUI:NoticeReady",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedReady, set_FeedReady },
+	{ "FeedFired",								OPT_WND( "CheckFeedFired" ), "GUI:NoticeFired",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedFired, set_FeedFired },
+	{ "FeedPower",								OPT_WND( "CheckFeedPower" ), "GUI:NoticePower",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedPower, set_FeedPower },
+	{ "FeedRank",									OPT_WND( "CheckFeedRank" ), "GUI:GraphPromotion",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedRank, set_FeedRank },
+	{ "FeedHero",									OPT_WND( "CheckFeedHero" ), "GUI:NoticeHero",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedHero, set_FeedHero },
+	{ "FeedCaptured",							OPT_WND( "CheckFeedCaptured" ), "GUI:NoticeCaptured",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedCaptured, set_FeedCaptured },
+	{ "FeedBounty",								OPT_WND( "CheckFeedBounty" ), "GUI:NoticeBounty",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedBounty, set_FeedBounty },
+	{ "FeedMoney",								OPT_WND( "CheckFeedMoney" ), "GUI:NoticeMoney",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedMoney, set_FeedMoney },
+	{ "FeedBuilders",							OPT_WND( "CheckFeedBuilders" ), "GUI:NoticeBuilders",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_FeedBuilders, set_FeedBuilders },
+	{ "PingLook",									OPT_WND( "CheckPingLook" ), "GUI:PingLook",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingLook, set_PingLook },
+	{ "PingAttack",								OPT_WND( "CheckPingAttack" ), "GUI:PingAttack",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingAttack, set_PingAttack },
+	{ "PingHelp",									OPT_WND( "CheckPingHelp" ), "GUI:PingHelp",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingHelp, set_PingHelp },
+	{ "PingDefend",								OPT_WND( "CheckPingDefend" ), "GUI:PingDefend",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingDefend, set_PingDefend },
+	{ "PingScout",								OPT_WND( "CheckPingScout" ), "GUI:PingScout",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingScout, set_PingScout },
+	{ "PingEnemy",								OPT_WND( "CheckPingEnemy" ), "GUI:PingEnemy",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingEnemy, set_PingEnemy },
+	{ "PingDanger",								OPT_WND( "CheckPingDanger" ), "GUI:PingDanger",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingDanger, set_PingDanger },
+	{ "PingOnMyWay",							OPT_WND( "CheckPingOnMyWay" ), "GUI:PingOnMyWay",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_PingOnMyWay, set_PingOnMyWay },
 
 	// A unit or building that takes damage lights up red for a blink, through the selection flash's
 	// envelope (Drawable::updateDrawable watches the body's last damage frame).  Off by default, as
@@ -899,6 +1166,14 @@ const OptionDef TheOptionCatalog[] =
 	{ "TargetMarkers",						OPT_WND( "ComboBoxTargetMarkers" ), "GUI:TargetMarkers",
 		OPTION_ENUM, APPLY_LIVE, 0, TARGET_MARKERS_COUNT - 1,
 		get_m_classicTargetMarkers, set_m_classicTargetMarkers },
+
+	// The badge over a building that is building: the cameo of what it makes, how far along, and "x8"
+	// for eight of it in a row; a superweapon's charge the same way, its seconds in the corner.  0 Reforged, the
+	// default at the owner's word (2026-12-21): the white bar in the Classic game (no Options.ini) and under the
+	// Classic bar; 1 always; 2 the white bar; 3 off, which hides both.
+	{ "ProductionBadge",					OPT_WND( "ComboBoxProductionBadge" ), "GUI:ProductionBadge",
+		OPTION_ENUM, APPLY_LIVE, 0, PRODUCTION_BADGE_COUNT - 1,
+		get_m_productionBadge, set_m_productionBadge },
 
 	// The idle worker key and buttons centre the camera on the worker they pick, every press, on every
 	// layout (InGameUI::selectNextIdleWorker reads it).  On by default: that is the original game, and
@@ -990,13 +1265,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_waterFoam, set_m_waterFoam },
 
-	// Grass tufts on grass ground, swaying in the map's breeze; the tree pass draws them every frame
-	// and reads this as it does.  Client only.  Off under Classic graphics; under -d3d9 it stays set,
-	// draws nothing, and the menu greys it.  On Options > Display, the Graphics and Effects columns
-	// being full.
-	{ "GroundFoliage",						OPT_WND( "CheckGroundFoliage" ), "GUI:GroundFoliage",
-		OPTION_BOOL, APPLY_LIVE, 0, 1,
-		get_m_groundFoliage, set_m_groundFoliage },
+	// The ground's plants, five steps (OptionsCatalog.h, FOLIAGE_QUALITY_*); the tree pass draws them
+	// every frame and reads the step as it does.  Client only.  Off under Classic graphics; under -d3d9
+	// it stays set, draws nothing, and the menu greys it.  A file from before the step holds the four
+	// boxes it replaced (loadOptionsFromPreferences).
+	{ "FoliageQuality",						OPT_WND( "ComboBoxFoliageQuality" ), "GUI:FoliageQuality",
+		OPTION_ENUM, APPLY_LIVE, 0, FOLIAGE_QUALITY_COUNT - 1,
+		get_foliageQuality, set_foliageQuality },
 
 	// The ground's tiles lit by the map's sun as relief made from their own pixels as the map loads,
 	// and the higher texel winning where two textures blend (TERRAIN_RELIEF_SAMPLING).  Read by the
@@ -1005,6 +1280,15 @@ const OptionDef TheOptionCatalog[] =
 	{ "TerrainRelief",						OPT_WND( "CheckTerrainRelief" ), "GUI:TerrainRelief",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_terrainRelief, set_m_terrainRelief },
+
+	// Snow lying in drifts over the ground a map's author painted with snow, tracks pressed through it by
+	// what drives and walks, filled again by the snow that falls (TerrainSnow.h, TERRAIN_SNOW_FUNCTIONS).
+	// Read by the terrain draw every frame; rides on the ground's sun per pixel as Ground Relief does.
+	// Client only.  On by default like KeepWrecks, and nothing under Classic graphics or -d3d9.  On
+	// Options > World beside Weather.  No quality slider row: too cheap to be worth a step.
+	{ "SnowCover",								OPT_WND( "CheckSnowCover" ), "GUI:SnowCover",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_snowCover, set_m_snowCover },
 
 	// A dying soldier goes limp and falls by the last hit instead of playing his death animation.
 	// W3DRagdoll asks at each death, so a switch mid-match reaches the next one and a body already
@@ -1015,6 +1299,14 @@ const OptionDef TheOptionCatalog[] =
 	{ "Ragdoll",									OPT_WND( "CheckRagdoll" ), "GUI:Ragdoll",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_ragdoll, set_m_ragdoll },
+
+	// The hulk of a destroyed vehicle and the ruin of a fallen building lie until driven through or built
+	// on (KeptWreck.h).  Asked every pass, so a switch mid-match clears the field.  Client only.  On by
+	// default at the owner's word, and nothing under Classic graphics or -d3d9, so the Classic game is
+	// still retail's.  On Options > World.  No quality slider row: a taste, as Ragdoll is.
+	{ "KeepWrecks",								OPT_WND( "CheckKeepWrecks" ), "GUI:KeepWrecks",
+		OPTION_BOOL, APPLY_LIVE, 0, 1,
+		get_m_keepWrecks, set_m_keepWrecks },
 
 	// Craters and a building's stain on the terrain, fading over minutes, and darker treads.  The
 	// scorch buffer asks every draw.  Off under Classic graphics and -d3d9.  On Options > Effects.
@@ -1069,10 +1361,13 @@ const OptionDef TheOptionCatalog[] =
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_atmosphere, set_m_atmosphere },
 
-	// A building's last model goes into the ground: StructureCollapse.cpp moves a copy no drawable owns,
-	// and no sim reads it.  Off under Classic graphics and -d3d9.  On Options > Display, under Picture:
-	// every column of Graphics and Effects is full.
-	{ "StructureCollapse",				OPT_WND( "CheckStructureCollapse" ), "GUI:StructureCollapse",
+	// Buildings break where they are hit and come down in pieces (W3DFractureDraw), under every look and
+	// device; what has no pieces sinks, under Reforged on Direct3D 11 (StructureCollapse.cpp).  Asked at
+	// each hit, no sim reads it, and a load with it off cuts nothing.  On by default, and no quality slider
+	// row, so no preset takes it away.  The windows and strings keep the name of the sinking alone; the
+	// key does not, because every Options.ini of that time says StructureCollapse = no.  On Options >
+	// Graphics, under World & Effects.
+	{ "BuildingsBreakApart",			OPT_WND( "CheckStructureCollapse" ), "GUI:StructureCollapse",
 		OPTION_BOOL, APPLY_LIVE, 0, 1,
 		get_m_structureCollapse, set_m_structureCollapse },
 
@@ -1161,11 +1456,11 @@ const Int TheOptionCatalogCount = (sizeof( TheOptionCatalog ) / sizeof( TheOptio
 // MapLight, TeamGlow and WaterFoam are greyed and the slider leaves them; the shadow map and the
 // volumetric clouds are the other renderers' alone.
 //
-// The nine looks of 2026-10-31 all rise above High, so High stays the picture the Classic box's
-// untick has always given.  Their costs are GPU means past frame 600, on against off in two pairs on
+// The looks of 2026-10-31 all rise above High, so High stays the picture the Classic box's untick has
+// always given.  Their costs are GPU means past frame 600, on against off in two pairs on
 // trailer chaos (water splashes on constant shelling), rows under 0.15 ms again written 0.  Weather
-// and Atmosphere change a map's mood, and Atmosphere, Firelight and StructureCollapse still carry
-// faults listed in docs/plans/TODO.md, so those three wait for Ultra.
+// and Atmosphere change a map's mood, and Atmosphere and Firelight still carry faults listed in
+// docs/plans/TODO.md, so those two wait for Ultra.
 //
 // Trees have no row: GameLogic reads the setting as a map loads, so it stays with the memory test
 // as EA had it and a preset never turns them off.  The behind-buildings marker has none either; it
@@ -1201,11 +1496,12 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckNoDynamicLOD",			0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	{ "CheckInternalHdr",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
 	{ "CheckHemiAmbient",				0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    1,    1,    1 } },
-	{ "CheckStructureCollapse",	0.0f,  {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
 	// 3.395 ms GPU off (3.39 to 3.41), 3.54 on (3.53 to 3.56), median of six interleaved pairs on the
 	// sweep's fight (2026-12-04), so 0.145 written 0.15.  Ultra only, beside the other 0.15 row, for the
-	// faults docs/plans/TODO.md still lists (shader cache, structures a script makes)
-	{ "CheckGroundFoliage",			0.15f, {    0,    0,    0,    0,    0,    0,    0,    0,    0,    0,    1 } },
+	// faults docs/plans/TODO.md still lists (shader cache, structures a script makes).  That was the Low
+	// step alone; Medium to Ultra (Generals Modernized's layers by Richard Louie Orilla, and the lush
+	// layer) are unmeasured, so only the slider's top steps climb them and High stays without
+	{ "ComboBoxFoliageQuality",	0.15f, {    0,    0,    0,    0,    0,    0,    0,    0,    1,    3,    4 } },
 	// a prototype of 2026-11-27, so above High until the owner has played it.  Scene GPU means, two
 	// pairs at 1920x1080 windowed -noFPSLimit, RTX 2060: Golden Oasis 1.445 off, 1.372 on; Alpine
 	// Assault 0.696 off, 0.722 on, inside the baselines' wander
@@ -1237,8 +1533,8 @@ const GraphicsQualityRow TheGraphicsQualityTable[] =
 	{ "CheckWeather",						0.65f, {    0,    0,    0,    0,    0,    0,    0,    0,    0,    1,    1 } },
 	// entries: Off is the box's first, and no step takes the smoke away; Original to Thick at 9
 	{ "ComboBoxSmoke",					0.75f, {    1,    1,    1,    1,    1,    1,    1,    1,    1,    2,    2 } },
-	// measured 5000 against the slider's floor of 100 (1.6 ms) and against 1000 (0.5 ms)
-	{ "ParticleCapSlider",			1.6f,  {  500, 1000, 1500, 1500, 1500, 2000, 2500, 3000, 3500, 4000, 5000 } },
+	// Low 5k, Medium 100k, High 500k, Ultra 1M
+	{ "ParticleCapSlider",			1.6f,  { 5000, 5000, 25000, 50000, 100000, 200000, 350000, 500000, 650000, 800000, 1000000 } },
 	// the shadow map's whole cost: the scene 4.06 to 2.14 ms and the shadow pass 0.6 to 0
 	{ "Check3DShadows",					2.5f,  {    0,    0,    0,    0,    0,    1,    1,    1,    1,    1,    1 } },
 	// SDL water quality choices. The reflection mode remains the player's chosen look.
@@ -1292,9 +1588,24 @@ Int clampOptionValue( const OptionDef& def, Int value )
 		value = def.hi;
 	// the phone's 30 is no row of the desktop's box: a file a phone wrote shows and caps at the box's
 	// last row, 60, so the box never opens on a blank entry
-	if( value >= FRAME_RATE_LIMIT_30 && !( TheGlobalData && TheGlobalData->m_touchControls )
-		&& strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
+	if( value >= FRAME_RATE_LIMIT_30 && !phoneOptionsThisRun()
+			&& strcmp( def.iniKey, "FrameRateLimit" ) == 0 )
 		return FRAME_RATE_LIMIT_60;
+	// One row's ceiling, here as well as in forcePhoneOptions: this is the boundary the menu's controls,
+	// an old Options.ini, a preset and a hand-typed value all cross, so a phone shows and stores what it
+	// can draw rather than a value it would silently lose at the next start
+	if( phoneOptionsThisRun() )
+	{
+		if( strcmp( def.iniKey, "ShadowQuality" ) == 0 && value > (Int)PHONE_MAX_SHADOW_QUALITY )
+			return PHONE_MAX_SHADOW_QUALITY;
+		// 0 is the card's own choice, which a recent one makes 16x
+		if( strcmp( def.iniKey, "Anisotropy" ) == 0
+				&& ( value <= 0 || value > (Int)PHONE_MAX_ANISOTROPY ) )
+			return PHONE_MAX_ANISOTROPY;
+	}
+	// 1 was the Red Alert style sidebar, gone on 2026-12-12: its player opens on the Reforged bar
+	if( value == HUD_LAYOUT_REMOVED_SIDEBAR && strcmp( def.iniKey, "HudLayout" ) == 0 )
+		return HUD_LAYOUT_CLASSIC;
 	return value;
 }
 
@@ -1424,7 +1735,7 @@ OptionsFlowResult optionsFlow( OptionsFlowItem *items, Int count, const OptionsF
 		}
 		if( items[ i ].kind == OPTIONS_FLOW_FADER )
 			anyFader = TRUE;
-		else
+		else if( !items[ i ].beside )
 			fixed += items[ i ].height;
 	}
 	const Int body = m.bottom - m.top;
@@ -1444,6 +1755,7 @@ OptionsFlowResult optionsFlow( OptionsFlowItem *items, Int count, const OptionsF
 	{
 		OptionsFlowItem &item = items[ i ];
 		item.top = -1;
+		item.offset = 0;
 		item.drawnHeight = item.kind == OPTIONS_FLOW_FADER ? faderHeight : item.height;
 		if( !item.shown )
 			continue;
@@ -1465,70 +1777,15 @@ OptionsFlowResult optionsFlow( OptionsFlowItem *items, Int count, const OptionsF
 			}
 			at = faderTop;
 		}
+		else if( item.beside )
+			at = y - item.height;
 		else
 			y += item.height;
+		item.offset = at + scroll - m.top;
 		if( at >= m.top && at + item.drawnHeight <= m.bottom )
 		{
 			item.top = at;
 			lastFoot = max( lastFoot, at + item.drawnHeight );
-		}
-	}
-	// the phone's: a head never stands alone on the foot with its first row past it.  Only a page that
-	// scrolls drops anything, and out.end is then the body's foot, so lastFoot needs no second look.
-	if( m.headWithRow )
-		for( Int i = 0; i < count; ++i )
-		{
-			if( items[ i ].kind != OPTIONS_FLOW_HEAD || items[ i ].top < 0 )
-				continue;
-			for( Int j = i + 1; j < count && items[ j ].kind != OPTIONS_FLOW_HEAD; ++j )
-				if( items[ j ].shown )
-				{
-					if( items[ j ].top < 0 )
-						items[ i ].top = -1;
-					break;
-				}
-		}
-	// the phone's: the drawn bands (a row, a head, the faders' one band) from the body's top to its foot,
-	// the room left over shared between the gaps under the rows (a head keeps to its first row), so a page
-	// that scrolls never shows a void over its cue
-	if( m.spreadDrawn && scrolls )
-	{
-		Int used = 0, gaps = 0, lastTop = -1;
-		Bool first = TRUE, afterHead = FALSE;
-		for( Int i = 0; i < count; ++i )
-		{
-			if( items[ i ].top < 0 || items[ i ].top == lastTop )
-				continue;
-			if( !first && !afterHead )
-				++gaps;
-			first = FALSE;
-			afterHead = items[ i ].kind == OPTIONS_FLOW_HEAD;
-			used += items[ i ].drawnHeight;
-			lastTop = items[ i ].top;
-		}
-		const Int spare = m.bottom - m.top - used;
-		if( gaps > 0 && spare > 0 )
-		{
-			Int y = m.top, gap = 0, placed = m.top;
-			lastTop = -1;
-			first = TRUE;
-			afterHead = FALSE;
-			for( Int i = 0; i < count; ++i )
-			{
-				if( items[ i ].top < 0 )
-					continue;
-				if( items[ i ].top != lastTop )
-				{
-					if( !first && !afterHead )
-						++gap;
-					first = FALSE;
-					afterHead = items[ i ].kind == OPTIONS_FLOW_HEAD;
-					lastTop = items[ i ].top;
-					placed = y + spare * gap / gaps;
-					y += items[ i ].drawnHeight;
-				}
-				items[ i ].top = placed;
-			}
 		}
 	}
 	out.end = scrolls ? m.bottom : lastFoot;
@@ -1536,53 +1793,18 @@ OptionsFlowResult optionsFlow( OptionsFlowItem *items, Int count, const OptionsF
 }
 
 //-----------------------------------------------------------------------------
-Int optionsTouchX( Int boardX, Real scale, Int screenWidth, Int insetLeft, Int insetRight )
+OptionsTreeFit optionsTreeFit( const Int counts[ OPTIONS_TREE_DEPTHS ], Int room, Int least, Int most )
 {
-	// the board's 0 on the screen held to either inset
-	const Real fromLeft = (Real)insetLeft - OPTIONS_TOUCH_EDGE_LEFT * scale;
-	const Real fromRight = (Real)( screenWidth - insetRight ) - OPTIONS_TOUCH_EDGE_RIGHT * scale;
-	Real x;
-	if( boardX <= OPTIONS_TOUCH_STRETCH_LEFT )
-		x = fromLeft + boardX * scale;
-	else if( boardX >= OPTIONS_TOUCH_STRETCH_RIGHT )
-		x = fromRight + boardX * scale;
-	else
-	{
-		const Real a = fromLeft + OPTIONS_TOUCH_STRETCH_LEFT * scale;
-		const Real b = fromRight + OPTIONS_TOUCH_STRETCH_RIGHT * scale;
-		x = a + ( b - a ) * (Real)( boardX - OPTIONS_TOUCH_STRETCH_LEFT ) / (Real)( OPTIONS_TOUCH_STRETCH_RIGHT - OPTIONS_TOUCH_STRETCH_LEFT );
-	}
-	return (Int)floorf( x + 0.5f );
-}
+	Int lines = 0;
+	for( Int depth = 0; depth < OPTIONS_TREE_DEPTHS; ++depth )
+		lines += counts[ depth ];
 
-//-----------------------------------------------------------------------------
-Bool optionsSpreadSpans( Int *lefts, Int *rights, Int count, Int lo, Int hi, Int air )
-{
-	Int width = 0;
-	for( Int i = 0; i < count; ++i )
-		width += rights[ i ] - lefts[ i ];
-	if( count <= 0 || width + air * ( count - 1 ) > hi - lo )
-		return count <= 0;
-	// left to right: none before lo, each at least air past the one before
-	Int least = lo;
-	for( Int i = 0; i < count; ++i )
-	{
-		const Int shift = least > lefts[ i ] ? least - lefts[ i ] : 0;
-		lefts[ i ] += shift;
-		rights[ i ] += shift;
-		least = rights[ i ] + air;
-	}
-	// right to left: none past hi, each at least air before the one after; the room was checked, so the
-	// first span is still at or past lo
-	Int most = hi;
-	for( Int i = count - 1; i >= 0; --i )
-	{
-		const Int shift = rights[ i ] > most ? rights[ i ] - most : 0;
-		lefts[ i ] -= shift;
-		rights[ i ] -= shift;
-		most = lefts[ i ] - air;
-	}
-	return TRUE;
+	OptionsTreeFit fit;
+	fit.depth = OPTIONS_TREE_SETTINGS;
+	while( fit.depth > OPTIONS_TREE_PAGES && lines * least > room )
+		lines -= counts[ fit.depth-- ];
+	fit.pitch = lines > 0 ? min( most, room / lines ) : most;
+	return fit;
 }
 
 //-----------------------------------------------------------------------------
@@ -1616,6 +1838,18 @@ void loadOptionsFromPreferences( UserPreferences& pref )
 
 		def.set( parseOptionValue( def, it->second ) );
 	}
+
+	// Foliage Quality took the place of four boxes on 2026-12-19: a file from before keeps the step its
+	// boxes drew.  Ultra's lush layer is new, so all four ticked is High.
+	if( pref.find( AsciiString( "FoliageQuality" ) ) == pref.end()
+		&& pref.find( AsciiString( "GroundFoliage" ) ) != pref.end() )
+	{
+		static const char *const boxes[] = { "GroundFoliage", "EnhancedGrass", "LeafLightingMotion" };
+		Int step = FOLIAGE_QUALITY_OFF;
+		while( step < FOLIAGE_QUALITY_HIGH && pref.getBool( AsciiString( boxes[ step ] ), FALSE ) )
+			++step;
+		set_foliageQuality( step );
+	}
 }
 
 //-----------------------------------------------------------------------------
@@ -1644,7 +1878,7 @@ void saveOptionsToPreferences( UserPreferences& pref )
 //-----------------------------------------------------------------------------
 // The phone's rows (OptionsCatalog.h).  forcedOff: held at 0 in memory, the row's off (Classic water and
 // clouds, no glow, no multisampling, the Reforged bar across the whole screen).  The rest are the
-// desktop's screen and mouse, hidden and left as they are: the platform layer owns the phone's window,
+// desktop's screen and mouse, greyed and left as they are: the platform layer owns the phone's window,
 // and a desktop -touch run keeps its own.
 struct PhoneOptionRow
 {
@@ -1702,10 +1936,17 @@ Bool optionHiddenOnPhone( const OptionDef& def )
 	return FALSE;
 }
 
-void forcePhoneOptions( void )
+void forcePhoneOptionsFor( Bool phone )
 {
-	if( TheWritableGlobalData == NULL || !TheGlobalData->m_touchControls )
+	if( TheWritableGlobalData == NULL || !phone )
 		return;
+
+	GlobalData *data = TheWritableGlobalData;
+
+	// The app runs an Android build without -touch, so the whole policy answers to `phone` and not to
+	// the twin thumbs: a phone with the touch controls off still draws no shadow map or 16x filter.
+	if( data->m_frameRateLimit != FRAME_RATE_LIMIT_30 )
+		data->m_frameRateLimit = FRAME_RATE_LIMIT_60;
 
 	for( Int i = 0; i < (Int)( sizeof( ThePhoneOptionRows ) / sizeof( ThePhoneOptionRows[ 0 ] ) ); ++i )
 	{
@@ -1714,30 +1955,35 @@ void forcePhoneOptions( void )
 			def->set( 0 );
 	}
 
-	GlobalData *data = TheWritableGlobalData;
 	// EA's heat shimmer is Heat Haze's other half on the screen; -rtShadows traces over any level
 	data->m_useHeatEffects = FALSE;
 	data->m_rtShadows = FALSE;
-	data->m_shadowQuality = min( data->m_shadowQuality, (Int)PHONE_MAX_SHADOW_QUALITY );
+	data->m_shadowQuality = data->m_shadowQuality < (Int)PHONE_MAX_SHADOW_QUALITY
+			? data->m_shadowQuality : (Int)PHONE_MAX_SHADOW_QUALITY;
 	// 0 is the card's own choice, which a recent one makes 16x
 	if( data->m_anisotropyLevel <= 0 || data->m_anisotropyLevel > PHONE_MAX_ANISOTROPY )
 		data->m_anisotropyLevel = PHONE_MAX_ANISOTROPY;
-	if( data->m_frameRateLimit != FRAME_RATE_LIMIT_30 )
-		data->m_frameRateLimit = FRAME_RATE_LIMIT_60;
-	data->m_maxParticleCount = min( data->m_maxParticleCount, (Int)PHONE_MAX_PARTICLE_COUNT );
+	if( data->m_maxParticleCount > (Int)PHONE_MAX_PARTICLE_COUNT )
+		data->m_maxParticleCount = PHONE_MAX_PARTICLE_COUNT;
 	if( data->m_particleCapOverride > PHONE_MAX_PARTICLE_COUNT )
 		data->m_particleCapOverride = PHONE_MAX_PARTICLE_COUNT;
-	data->m_gpuParticleCapacity = min( data->m_gpuParticleCapacity, (Int)PHONE_GPU_PARTICLE_CAPACITY );
+	if( data->m_gpuParticleCapacity > (Int)PHONE_GPU_PARTICLE_CAPACITY )
+		data->m_gpuParticleCapacity = PHONE_GPU_PARTICLE_CAPACITY;
 	if( data->m_gpuParticleCapacityOverride > PHONE_GPU_PARTICLE_CAPACITY )
 		data->m_gpuParticleCapacityOverride = PHONE_GPU_PARTICLE_CAPACITY;
+}
+
+void forcePhoneOptions( void )
+{
+	forcePhoneOptionsFor( phoneOptionsThisRun() );
 }
 
 Int phoneGraphicsQualityValue( const GraphicsQualityRow &row, Int value )
 {
 	if( strcmp( row.control, "ParticleCapSlider" ) == 0 )
-		return min( value, (Int)PHONE_MAX_PARTICLE_COUNT );
+		return value < (Int)PHONE_MAX_PARTICLE_COUNT ? value : (Int)PHONE_MAX_PARTICLE_COUNT;
 	if( strcmp( row.control, "ComboBoxShadowQuality" ) == 0 )
-		return min( value, (Int)PHONE_MAX_SHADOW_QUALITY );
+		return value < (Int)PHONE_MAX_SHADOW_QUALITY ? value : (Int)PHONE_MAX_SHADOW_QUALITY;
 	if( strcmp( row.control, "SliderAnisotropy" ) == 0 && ( value <= 0 || value > PHONE_MAX_ANISOTROPY ) )
 		return PHONE_MAX_ANISOTROPY;
 	// forcePhoneOptions holds EA's shimmer off, so a preset's column with it on matched no phone's boxes

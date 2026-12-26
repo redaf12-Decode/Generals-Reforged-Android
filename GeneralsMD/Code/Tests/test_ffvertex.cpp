@@ -59,6 +59,49 @@ static VertexPipelineDescription plain_description()
 	return description;
 }
 
+TEST(ffvertex_tree_canopy_is_separate_from_ordinary_models)
+{
+	VertexPipelineDescription tree = plain_description();
+	std::string regular, canopy;
+	CHECK(VertexShader_Generate(tree, VERTEX_SHADER_TARGET_SDL3_GPU, regular));
+	const std::string key = VertexShader_Key(tree);
+	tree.TreeCanopy = true;
+	CHECK_NE(key, VertexShader_Key(tree));
+	CHECK(VertexShader_Generate(tree, VERTEX_SHADER_TARGET_SDL3_GPU, canopy));
+	CHECK(!contains(regular, "treeHeight"));
+	CHECK(contains(canopy, "input.Position.z * ViewportInverse.y"));
+	CHECK(contains(canopy, "output.Diffuse.rgb *= treeTint"));
+	CHECK(!contains(canopy, "Light0Direction"));
+	tree.LightingEnabled = true;
+	tree.LightCount = 1;
+	tree.Lights[0].Type = FF_LIGHT_DIRECTIONAL;
+	CHECK(VertexShader_Generate(tree, VERTEX_SHADER_TARGET_SDL3_GPU, canopy));
+	CHECK(contains(canopy, "float treeSun = saturate(dot(view_normal, -normalize(Light0Direction.xyz)))"));
+}
+
+TEST(ffvertex_leaves_are_independent_of_canopy_lighting)
+{
+	for (bool canopy : {false,true}) {
+		VertexPipelineDescription tree = plain_description();
+		tree.TreeCanopy = canopy;
+		std::string program;
+		const std::string key = VertexShader_Key(tree);
+		CHECK(VertexShader_Generate(tree, VERTEX_SHADER_TARGET_SDL3_GPU, program));
+		CHECK(!contains(program, "leaf_cluster"));
+		tree.LeafLighting = true;
+		CHECK_NE(key, VertexShader_Key(tree));
+		CHECK(VertexShader_Generate(tree, VERTEX_SHADER_TARGET_SDL3_GPU, program));
+		CHECK(contains(program, "model_position.xyz += cluster.xyz"));
+		CHECK(contains(program, "output.Specular.a = crown"));
+		CHECK(contains(program, "treeTint") == canopy);
+		// many plants in one mesh bend by their pictures, where the vertices carry any
+		CHECK(contains(program, "planted ? 1.0-frac(input.TexCoord0.y*8.0) : crown*rim"));
+		tree.FVF &= ~FF_FVF_TEXCOUNT_MASK;
+		CHECK(VertexShader_Generate(tree, VERTEX_SHADER_TARGET_SDL3_GPU, program));
+		CHECK(!contains(program, "input.TexCoord0"));
+	}
+}
+
 TEST(ffvertex_an_unlit_draw_carries_the_vertex_colour_through)
 {
 	std::string hlsl;
@@ -247,12 +290,15 @@ TEST(ffvertex_the_three_fog_modes_each_write_their_own_factor)
 	description.FogVertexMode = FF_FOG_LINEAR;
 	std::string linear;
 	CHECK(VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D9, linear));
-	CHECK(contains(linear, "FogParameters.y - view_position.z"));
+	// the eye's distance, never the view z: W3D's camera looks down -Z, where that z is never positive
+	CHECK(contains(linear, "float fog_distance = length(view_position.xyz);"));
+	CHECK(contains(linear, "FogParameters.y - fog_distance"));
+	CHECK(!contains(linear, "view_position.z"));
 
 	description.FogVertexMode = FF_FOG_EXP;
 	std::string exponential;
 	CHECK(VertexShader_Generate(description, VERTEX_SHADER_TARGET_D3D9, exponential));
-	CHECK(contains(exponential, "exp(-FogParameters.z * view_position.z)"));
+	CHECK(contains(exponential, "exp(-FogParameters.z * fog_distance)"));
 
 	description.FogVertexMode = FF_FOG_EXP2;
 	std::string squared;

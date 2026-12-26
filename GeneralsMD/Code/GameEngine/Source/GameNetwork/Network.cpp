@@ -181,7 +181,6 @@ public:
 	inline UnsignedInt getRunAhead(void) { return m_runAhead; }
 	inline UnsignedInt getFrameRate(void) { return m_frameRate; }
 	UnsignedInt getPacketArrivalCushion(void);								///< Returns the smallest packet arrival cushion since this was last called.
-	UnsignedInt getFramesReady(void) { return m_conMgr->countFramesReady(TheGameLogic->getNetworkFrame(), m_runAhead); }
 	Bool isFrameDataReady( void );
 	Bool isPacingLogicFrames( void );
 	void parseUserList( const GameInfo *game );
@@ -1642,7 +1641,8 @@ void Network::restartRejoinFromFrameZero( const char *why )
 	msg->appendIntegerArgument( GAME_LAN );
 	msg->appendIntegerArgument( DIFFICULTY_NORMAL );
 	msg->appendIntegerArgument( 0 );
-	GameEngine_appendNewGameRates( msg, speed );
+	// a room's slow pick played retail's speed, so only the room knows the match ticked fewer a second
+	GameEngine_appendNewGameRates( msg, GameSpeed_isRoomSlow( game->getGameSpeedPercent() ) ? game->getGameSpeedPercent() : speed );
 	InitRandom( game->getSeed() );
 	m_rejoinMatchStarted = TRUE;
 }

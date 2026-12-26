@@ -379,12 +379,45 @@ namespace
 		else
 			release( s.heat );
 	}
+
+	/// GameClient::walkDrawablesInJobs' work: no name to compare for the thousands on the ground
+	Bool staysOnTheGround( Drawable *draw, void * )
+	{
+		const Object *obj = draw->getObject();
+		return obj == NULL || obj->getDrawable() != draw
+			|| ( !obj->isKindOf( KINDOF_AIRCRAFT )
+				&& ( obj->isKindOf( KINDOF_INFANTRY ) || obj->isKindOf( KINDOF_VEHICLE ) || obj->isKindOf( KINDOF_STRUCTURE ) ) );
+	}
 }
 
 void AircraftEffects_reset( void )
 {
 	s_air.clear();
 	s_lastFrame = 0;
+}
+
+void AircraftEffects_plough( const Coord3D &position, Real radius )
+{
+	const Real DUST_SPREAD = 0.35f;		// of the radius, to either side
+	const Real FURROW = 0.4f;
+	const Int DUST_A_PASS = 3;
+	const UnsignedInt FURROW_FRAMES = 3;
+	const UnsignedInt DEBRIS_FRAMES = 4;
+	const UnsignedInt now = TheGameLogic->getFrame();
+	char name[ 64 ];
+	byGround( name, sizeof( name ), "ReforgedRunwayBlast", position.x, position.y, FALSE );
+	for( Int i = 0; i < DUST_A_PASS; ++i )
+	{
+		Coord3D beside = position;
+		beside.x += GameClientRandomValueReal( -DUST_SPREAD, DUST_SPREAD ) * radius;
+		beside.y += GameClientRandomValueReal( -DUST_SPREAD, DUST_SPREAD ) * radius;
+		beside.z += 1.0f;
+		spawn( name, beside );
+	}
+	if( now % DEBRIS_FRAMES == 0 )
+		spawn( "ReforgedJetFallDebris", position );
+	if( now % FURROW_FRAMES == 0 )
+		TheGameClient->addScorch( &position, radius * FURROW, SCORCH_1 );
 }
 
 void AircraftEffects_update( void )
@@ -401,11 +434,12 @@ void AircraftEffects_update( void )
 	s_lastFrame = now;
 	const Real perSecond = (Real)LOGICFRAMES_PER_GAME_SECOND;
 
-	for( Drawable *draw = TheGameClient->getDrawableList(); draw; draw = draw->getNextDrawable() )
+	for( const DrawableID id : TheGameClient->walkDrawablesInJobs( GameClient::WALK_OBJECTS, staysOnTheGround, NULL ) )
 	{
-		Object *obj = draw->getObject();
-		if( obj == NULL || obj->getDrawable() != draw )
+		Drawable *draw = TheGameClient->findDrawableByID( id );
+		if( draw == NULL )
 			continue;
+		Object *obj = draw->getObject();
 		const Bool aircraft = obj->isKindOf( KINDOF_AIRCRAFT );
 		const Bool flare = !aircraft && obj->getTemplate()->getName() == "CountermeasureFlare";
 		const Bool bomb = !aircraft && ( nameHas( obj, "AuroraBomb" ) || nameHas( obj, "CarpetBomb" ) );

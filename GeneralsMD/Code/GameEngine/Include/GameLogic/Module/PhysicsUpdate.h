@@ -101,6 +101,7 @@ public:
 
 	// CollideModuleInterface
 	virtual void onCollide( Object *other, const Coord3D *loc, const Coord3D *normal );
+	virtual TouchEffect getTouchEffect( Object *other ) const;
 	virtual Bool wouldLikeToCollideWith(const Object* other) const { return false; }
 	virtual Bool isCarBombCrateCollide() const { return false; }
 	virtual Bool isHijackedVehicleCrateCollide() const { return false; }
@@ -108,6 +109,9 @@ public:
 	virtual Bool isSalvageCrateCollide() const { return false; }
 	virtual Bool isSabotageBuildingCrateCollide() const { return FALSE; }
 
+	virtual void prefetchUpdate(Int step) const;
+	virtual void runAhead();
+	Bool isTurnToCome() const;			///< still due this frame, so what is left to it now is done now
 	// UpdateModuleInterface
 	virtual UpdateSleepTime update();
 	// Disabled conditions to process -- all
@@ -177,6 +181,22 @@ public:
 		return (vx + vy >= 0.0f) ? speed : -speed;
 	}
 	Real getRetailForwardSpeed2D() const;											///< calcRetailForwardSpeed along the object's 2d direction vector
+
+	/**
+		vel after the nose swung from the unit direction before to after and took its own speed along.
+		What was sideways to the nose stays sideways, less what the swing turned across it, so a turn
+		never adds speed. A static for the same reason as calcForwardSpeed; z is left alone.
+	*/
+	static Coord3D calcTurnedVelocity( const Coord3D& vel, const Coord3D& before, const Coord3D& after )
+	{
+		Real forward = vel.x * before.x + vel.y * before.y;
+		Real sideways = (vel.y * before.x - vel.x * before.y) * (before.x * after.x + before.y * after.y);
+		Coord3D turned;
+		turned.x = forward * after.x - sideways * after.y;
+		turned.y = forward * after.y + sideways * after.x;
+		turned.z = vel.z;
+		return turned;
+	}
 
 	ObjectID getCurrentOverlap() const;					///< return object(s) being overlapped
 	ObjectID getPreviousOverlap() const;					///< return object(s) that were overlapped last frame
@@ -248,6 +268,8 @@ public:
 
 	void setIgnoreCollisionsWith(const Object* obj);
 	Bool isIgnoringCollisionsWith(ObjectID id) const;
+	/// physics' part of Object::isOrdinaryInCrowd
+	Bool isOrdinaryInCrowd() const { return m_pui == NULL && !getIsStunned() && m_ignoreCollisionsWith == INVALID_ID; }
 
 	inline Bool getAllowCollideForce() const { return getFlag(ALLOW_COLLIDE_FORCE); }
 
@@ -283,6 +305,10 @@ protected:
 	Bool mayGoDormant() const;
 
 private:
+
+	UpdateSleepTime moveBody();
+	Bool mayRunInJob() const;
+	void runHeldDrive();
 
 	enum PhysicsFlagsType
 	{

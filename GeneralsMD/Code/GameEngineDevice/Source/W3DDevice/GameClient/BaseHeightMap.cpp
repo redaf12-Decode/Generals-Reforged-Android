@@ -2043,6 +2043,11 @@ void BaseHeightMapRenderObjClass::allocateScorchBuffers(void)
 //=============================================================================
 void BaseHeightMapRenderObjClass::updateScorches(void)
 {
+	const UnsignedInt now = TheGameLogic->getFrame();
+	if (m_scorchesPending && (now < m_scorchesBuilt || now - m_scorchesBuilt >= (UnsignedInt)GroundMarks::NEW_MARK_FRAMES)) {
+		m_scorchesPending = FALSE;
+		m_scorchesInBuffer = 0;
+	}
 	// Built already.  This read "> 1", so a map with exactly one scorch rebuilt it on every render
 	// pass, through two whole-buffer locks: 900 KB copied twice to draw one crater.
 	if (m_scorchesInBuffer > 0) {
@@ -2056,6 +2061,8 @@ void BaseHeightMapRenderObjClass::updateScorches(void)
 	if (!m_indexScorch[0] || !m_vertexScorch[0]) {
 		return;
 	}
+	m_scorchesPending = FALSE;	// every scorch on the list goes in now
+	m_scorchesBuilt = now;
 	m_curNumScorchVertices = 0;
 	m_curNumScorchIndices = 0;
 	for (Int b = 0; b < SCORCH_BUFFERS; b++) {
@@ -2256,6 +2263,8 @@ void BaseHeightMapRenderObjClass::clearAllScorches(void)
 	m_numScorches=0;
 	m_numStaticScorches=0;
 	m_scorchesInBuffer=0;
+	m_scorchesPending=FALSE;
+	m_scorchesBuilt=0;
 	m_groundMarks.clear();
 	m_groundMarksBuilt=0;
 	m_groundMarksPending=FALSE;
@@ -2288,6 +2297,23 @@ void BaseHeightMapRenderObjClass::addGroundMark(const Vector3 &location, Real ra
 //=============================================================================
 // BaseHeightMapRenderObjClass::addCrater
 //=============================================================================
+void BaseHeightMapRenderObjClass::foliageHit(const Vector3 &location, Real radius, Bool fire)
+{
+	if (fire) {
+		if (m_treeBuffer)
+			m_treeBuffer->igniteTrees(location, radius, 0);
+		if (m_grassBuffer)
+			m_grassBuffer->ignite(location, radius);
+		return;
+	}
+	if (m_treeBuffer)
+		m_treeBuffer->blastTrees(location, radius);
+	// the grass goes off a little short of where the trees go down: the edge of a blast bends it
+	const Real GRASS_BLAST_SHARE = 0.7f;
+	if (m_grassBuffer)
+		m_grassBuffer->blast(location, GRASS_BLAST_SHARE * radius);
+}
+
 void BaseHeightMapRenderObjClass::addCrater(const Vector3 &location, Real radius)
 {
 #ifdef DO_SCORCH
@@ -2384,7 +2410,10 @@ void BaseHeightMapRenderObjClass::addScorch(Vector3 location, Real radius, Scorc
 	m_scorches[m_numScorches].radius = radius;
 	m_scorches[m_numScorches].scorchType = type;
 	m_numScorches++;
-	m_scorchesInBuffer = 0; // force buffer regenerations.
+	// Not rebuilt at once: every shell of a big fight added one, and each rebuilt every scorch through
+	// two whole-buffer locks, 5% of a pass's CPU with 1443 units fighting (2026-12-17).  updateScorches
+	// takes them in after NEW_MARK_FRAMES, under the blast that made them.
+	m_scorchesPending = TRUE;
 #endif	
 }
 
@@ -2617,6 +2646,14 @@ void BaseHeightMapRenderObjClass::unitMoved( Object *unit )
 }
 
 //=============================================================================
+// BaseHeightMapRenderObjClass::touchesTree
+//=============================================================================
+Bool BaseHeightMapRenderObjClass::touchesTree( const Object *unit ) const
+{
+	return m_treeBuffer != NULL && m_treeBuffer->touchesTree(unit);
+}
+
+//=============================================================================
 // BaseHeightMapRenderObjClass::removeTreesAndPropsForConstruction
 //=============================================================================
 /** Tell that a unit moved.*/
@@ -2679,6 +2716,8 @@ void BaseHeightMapRenderObjClass::removeAllTrees()
 void BaseHeightMapRenderObjClass::stepTrees(void)
 {
 	m_treeBuffer->stepTrees();
+	if (m_grassBuffer)
+		m_grassBuffer->stepBurning(m_treeBuffer);
 	if (m_skirtTrees)
 		m_skirtTrees->stepTrees();	// the breeze and the pause; nothing of it topples
 	// The skirt's scenery, once the skirt is built: here at the sync point, outside the logic window,
@@ -3249,6 +3288,17 @@ void BaseHeightMapRenderObjClass::renderShoreLines(CameraClass *pCamera)
 	ShaderClass::Invalidate();
 }
 
+/** Whether any of a shore tile can be on the screen.  The drawn stretch of the map is far wider than the
+	* view, and laying a tile the camera does not see costs what laying one it does.  A tile over and
+	* above its corners leaves room for the subdivided ground's own shape between them. */
+static Bool isShoreTileInView(const Real *corners, const CameraClass &camera)
+{
+	const Real lowest = min(min(corners[2], corners[5]), min(corners[8], corners[11]));
+	const Real highest = max(max(corners[2], corners[5]), max(corners[8], corners[11]));
+	const Vector3 centre(corners[0] + 0.5f*MAP_XY_FACTOR, corners[1] + 0.5f*MAP_XY_FACTOR, 0.5f*(lowest + highest));
+	return !camera.Cull_Sphere(SphereClass(centre, 2.0f*MAP_XY_FACTOR + 0.5f*(highest - lowest)));
+}
+
 /**Render parts of terrain that are along the coast line and have vertices directly under the
 water plane.  Applying a custom render to these polygons allows for a smoother land->water
 transition.  This version is exactly like the one above but optimized for the case where tiles
@@ -3369,6 +3419,11 @@ void BaseHeightMapRenderObjClass::renderShoreLinesSorted(CameraClass *pCamera)
 						if (tileY >= edgeY)
 							break;	//since tiles are x-sorted, there will not be any visible ones after this one.
 
+						if (!isShoreTileInView(shoreInfo->verts, *pCamera))
+						{	shoreInfo++;
+							continue;
+						}
+
 						if (vertexCount >= (DEFAULT_MAX_BATCH_SHORELINE_TILES*tileVerts))
 						{	lastRenderedTile=k;
 							goto flushVertexBuffer0;
@@ -3416,6 +3471,11 @@ flushVertexBuffer0:
 
 						if (tileX >= edgeX)
 							break;	//since tiles are x-sorted, there will not be any visible ones after this one.
+
+						if (!isShoreTileInView(shoreInfo->verts, *pCamera))
+						{	shoreInfo++;
+							continue;
+						}
 
 						if (vertexCount >= (DEFAULT_MAX_BATCH_SHORELINE_TILES*tileVerts))
 						{	lastRenderedTile=k;

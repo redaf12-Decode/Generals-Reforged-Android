@@ -80,11 +80,6 @@ Bool DirectStrikeHud_heldFootprint( Coord2D *centre, Real *half, Bool *legal );
 	* [kind, x, y, w, h] with kind 0 rank, 1 upgrade, 2 passenger, 3 room.  Client only. */
 void DirectStrikeHud_describe( Int grid, Int col, Int row, char *out, Int size );
 
-/* The touch HUD's way in (TouchControls.cpp).  Under touch this HUD draws nothing and takes no press; the
-	 touch fans list what its bar sells, the crosshair is its pointer, and every purchase still goes out as
-	 MSG_DIRECTSTRIKE_ORDER through the same calls. */
-class ThingTemplate;
-class Image;
 
 enum DirectStrikeTouchKind { DSTOUCH_CARD, DSTOUCH_TECH, DSTOUCH_INCOME, DSTOUCH_UPGRADES, DSTOUCH_UPGRADE, DSTOUCH_SCAN, DSTOUCH_READY, DSTOUCH_RANK, DSTOUCH_SELL };
 enum DirectStrikeTouchList { DSTOUCH_LIST_CARDS, DSTOUCH_LIST_SHOP, DSTOUCH_LIST_UPGRADES, DSTOUCH_LIST_UNIT };

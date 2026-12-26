@@ -55,6 +55,7 @@
 // RenderWindow, RenderRect and RenderPoint: on Windows HWND, RECT and POINT themselves (A0).  Off
 // Windows there is no Direct3D 11, and dx11runtime_posix.cpp answers every call as a machine without
 // it would: nothing is ever active.
+#include "Platform/RenderParticles.h"
 #include "Platform/RenderTypes.h"
 
 #include <string>
@@ -76,6 +77,22 @@ void Direct3D11_Release();
 // is none, otherwise 2 to 16.  Sample_Count is what the device granted, 0 for none or no device.
 void Direct3D11_Set_Sample_Count(unsigned samples);
 unsigned Direct3D11_Sample_Count();
+
+// The share of the screen's width and height the world is drawn at, 50 to 100; the post chain
+// scales it up and the interface draws over it at full size.  Taken at the top of the next frame.
+// Render_Scale is what the device draws at, 100 with no device or when the chain refused.
+void Direct3D11_Set_Render_Scale(unsigned percent);
+unsigned Direct3D11_Render_Scale();
+
+// The sun's disc in radians across for the Ray Traced shadow level: how fast a shadow's edge
+// spreads with the gap to its caster.  0.04 until set; clamped to 0.2.
+void Direct3D11_Set_Sun_Angle(float radians);
+
+// The Traced Light Resolution option, a share of the screen from 0.25 to 1: the Ray Traced level's
+// point light rays go one a light to every two by two pixels at 1 and to every eight by eight at 0.25,
+// and its occlusion traces every half size pixel each frame at 1 and one in sixteen at 0.25, the
+// rest carried by its history.  1 until set.
+void Direct3D11_Set_Traced_Light_Resolution(float share);
 
 // The swap chain's buffers at a new resolution.  Nothing if they already are that size.
 bool Direct3D11_Resize(unsigned width, unsigned height);
@@ -176,6 +193,17 @@ bool Direct3D11_Holds_Terrain_Relief();
 // The cliffs' ledges the same draws take beside the relief (TerrainLedges in TerrainRelief.h): four
 // 32 bit words a height sample.  Dropped with the device, so a caller makes it again with the relief.
 bool Direct3D11_Set_Terrain_Ledges_Map(const unsigned int * texels, unsigned width, unsigned height);
+// The Snow Cover option (TERRAIN_SNOW_FUNCTIONS in ffshader.h): between an on and an off, the draws that
+// add the sun also lie under the map's snow.  The drifts are RGBA8 and the tracks a byte a texel, both
+// TerrainSnow.h's; Update rewrites one rectangle of the tracks, texels its first corner and pitch the
+// bytes from one row to the next.  Holds is false until the two went up, and again after the device was
+// made anew.  A road's draw takes the tracks and is not snowed under.
+void Direct3D11_Set_Terrain_Snow(bool on, bool road = false);
+bool Direct3D11_Set_Terrain_Snow_Maps(const unsigned char * drifts, unsigned drifts_width, unsigned drifts_height,
+	const unsigned char * tracks, unsigned tracks_width, unsigned tracks_height);
+void Direct3D11_Update_Terrain_Tracks(const unsigned char * texels, unsigned pitch, unsigned x, unsigned y,
+	unsigned width, unsigned height);
+bool Direct3D11_Holds_Terrain_Snow();
 
 // The draws that follow are sorted particle billboards, which fade where they meet the scene's
 // depth.  The sorting pool sets it around the billboards' runs.
@@ -245,7 +273,8 @@ struct DX11ShadowCasterRun
 	unsigned InstanceCount;
 };
 bool Direct3D11_Upload_Shadow_Casters(const float * const * worlds, const unsigned * first_bones,
-	unsigned instance_count, const float * const * bones, unsigned bone_count);
+	unsigned instance_count, const float * const * bones, unsigned bone_count,
+	void (*parallel_for)(int count, int granularity, void (*work)(int index, void * context), void * context));
 bool Direct3D11_Draw_Shadow_Casters(const DX11ShadowCasterRun * runs, unsigned run_count);
 
 // A skin's bind pose for the depth pass to skin on the GPU (DX11BackendClass::Upload_Shadow_Skin):
@@ -264,14 +293,33 @@ unsigned Direct3D11_Shadow_Skin_Generation();
 // back.  A draw made in camera space (identity view, perspective projection: the sorted particles)
 // looks its shadow up through it.
 void Direct3D11_Set_Scene_View(const float view[16]);
+// The same camera for the motion vectors alone, every frame, whether the sun's map ran or not.
+void Direct3D11_Set_Motion_View(const float view[16]);
+// A perspective projection read back from the device takes the frame's camera jitter, as the
+// scene's own draws do; nought when the jitter is off.
+void Direct3D11_Jitter_Projection(float projection[16]);
+// The next thing said about the Upscaler's DLSS (running, its mode and sizes, or why not), each said
+// once a session, NULL when none is waiting; the game logs them.
+const char * Direct3D11_Take_Dlss_Report();
 
 // The draws that follow carry a fire's glow in their normals, to be added after the shade
 // (DX11BackendClass::Set_Smoke_Glow).  The sorting pool sets it around the smoke billboards' runs.
 void Direct3D11_Set_Smoke_Glow(bool glow);
 
-// The draws that follow are a fire or explosion system's billboards, with each particle's age and
-// seed in the second coordinate set (DX11BackendClass::Set_Fire_Look).  The sorting pool sets it.
-void Direct3D11_Set_Fire_Look(bool fire);
+// What the billboards that follow carry in the second coordinate set (DX11BackendClass::Set_Card_Look).
+// The sorting pool sets it.
+void Direct3D11_Set_Card_Look(RenderParticles::CardLook look);
+
+// The scene's opaque meshes drawn instanced (DX11BackendClass::Set_Instances): ready says the frame
+// can take it now, set makes the indexed draws that follow one per world (rows of a Matrix3D, NULL
+// for identity) until a count of nought, and made says whether the last indexed draw was drawn.
+// The mesh renderer asks for it; ZHR_NO_INSTANCING in the environment turns it off for a before
+// and after on one exe.
+bool Direct3D11_Instancing_Ready();
+bool Direct3D11_Set_Instances(const float * const * worlds, unsigned count);
+bool Direct3D11_Instanced_Draw_Made();
+// For the shutdown report: the instanced draws made and the meshes they drew.
+void Direct3D11_Instancing_Statistics(unsigned long long & draws, unsigned long long & instances);
 
 // -heathaze: the flames in view as heat splats for this frame, consumed by the next
 // Direct3D11_Finish_Scene (DX11PostProcessClass::Heat_Haze_Scene).  Each splat is
@@ -342,6 +390,13 @@ bool Direct3D11_Ray_Shade_Waiting();
 // opaque world is down and before the batched trees, which took no point light at any level, and
 // so before the sun's trace, whose dark pixel guard reads the lit scene as it read the programs'.
 void Direct3D11_Ray_Traced_Lights();
+// The Light Bounces option (DX11BackendClass::Trace_Ray_Bounces), after the sun's trace and before the
+// batched trees, at the Ray Traced level with the option above nought.
+void Direct3D11_Ray_Traced_Bounces();
+// 0 off, 1 to 8 surfaces a path strikes.
+void Direct3D11_Set_Light_Bounces(int bounces);
+// The bounce light's denoiser: an edge filter over it and a depth-led spread to the full screen.
+void Direct3D11_Set_Ray_Denoiser(bool on);
 std::string Direct3D11_Ray_Shadow_Report();
 // ZHR_RT_LIGHTS_PROBE: the shadowed point lights' counts of the last frame read back, for a line
 // each logic frame; empty when nothing was lit.
@@ -542,6 +597,10 @@ void Direct3D11_Statistics(unsigned & pipelines_built, unsigned long long & draw
 void Direct3D11_Program_Statistics(unsigned & shipped, unsigned & held, unsigned & off_frame,
 	double & longest_milliseconds, unsigned long long & draws_waited);
 
+// Off, a missing program compiles on the frame that wants it and no draw is left out: for one picture
+// that has to be whole, which stands late instead.  On from the start; the caller puts it back.
+void Direct3D11_Compile_Off_Frame(bool enabled);
+
 // What the frame since the last call spent building pipelines and copying textures, and how many
 // of each, how many times the soft particles copied the scene's depth, and how many constant blocks
 // were written and how many of those writes renamed their buffer.  Taking it resets it.
@@ -565,6 +624,31 @@ bool Direct3D11_Has_Frame_Wait();
 // mouse, the keyboard) is as fresh as the queue allows.  Once a presented frame; the Begin_Scene
 // that follows does not wait again.  With the vsync on only; otherwise Begin_Scene keeps the wait.
 void Direct3D11_Wait_For_Frame();
+
+// The Low Latency option (dx11latency.cpp): NVIDIA Reflex on a GeForce, AMD Anti-Lag 2 on a Radeon,
+// nothing elsewhere.  Off, On, or On with Reflex's boost, which keeps the GPU's clocks up.
+enum
+{
+	DIRECT3D11_LOW_LATENCY_OFF = 0,
+	DIRECT3D11_LOW_LATENCY_ON = 1,
+	DIRECT3D11_LOW_LATENCY_BOOST = 2,
+};
+
+// Hand the option's value in once a frame; a changed value goes to the driver and comes back as one
+// line for the log saying what the driver made of it, null when nothing changed.
+const char * Direct3D11_Low_Latency(int mode);
+
+// Frame Generation: a picture half way between every two world frames, presented before the newer,
+// with the newer frame's interface over it.  Handed in once a frame; a change comes back as one line
+// for the log, null when nothing changed.
+const char * Direct3D11_Frame_Generation(bool on);
+// The world's own overlays (health bars, names, chevrons) are drawn and the interface comes next:
+// where Frame Generation keeps the world.
+void Direct3D11_World_Overlays_Drawn();
+
+// The driver's sleep, once a pass at its very top, after the queue's wait and before the input is
+// read: where Reflex and Anti-Lag 2 hold the CPU back by as long as the GPU is behind.
+void Direct3D11_Latency_Sleep();
 
 // How the backend writes its constant blocks (DX11BackendClass::Constant_Path), for the shutdown
 // report.  Empty with no backend.

@@ -57,7 +57,7 @@ enum AIAbilityKind
 {
 	AIABILITY_LASER,		///< a special that puts the unit on its laser-guided missiles at one vehicle (Missile Defender, Sungur)
 	AIABILITY_SHOT,			///< a weapon only a button fires, at an object (Jarmen Kell's snipe)
-	AIABILITY_AREA,			///< ... at a spot on the ground (rocket pods, Kargu, the fire wall, contaminate)
+	AIABILITY_AREA,			///< ... at a spot on the ground (rocket pods, the fire wall, contaminate)
 	AIABILITY_WALKUP,		///< a special the unit walks up to a target to do (charges, TNT, hacks, Designate), or sabotage
 	AIABILITY_TOGGLE,		///< a weapon switch (the flashbang, neutron shells, the Scud's warheads)
 	AIABILITY_SUICIDE,	///< a weapon fired at nothing that ends the unit (the bomb truck, the Demo general's suicide)
@@ -105,6 +105,8 @@ Bool AIAbility_slotIsSuicide(const ThingTemplate *tmpl, WeaponSlotType slot);
 /** One template against another money for money, aiMatchupScore of the two frames to kill: 0.5 an even
 	* trade, towards 1 the more mine wins for its price, 0 when mine cannot hurt it (the Direct Strike bot's pick). */
 Real AIMatchup_templates(const ThingTemplate *mine, const ThingTemplate *theirs, Real myCost, Real theirCost);
+/// The unit a button trains leaves the factory with something that takes health off somebody.
+Bool AIMatchup_canFight(const ThingTemplate *tmpl);
 
 /// the skirmish scripts send this team at the enemy at some point, rather than keeping it home on guard
 Bool aiTeamAttacks(const TeamTemplateInfo *info);
@@ -227,6 +229,16 @@ struct AIDoctrineUnit
 	Real m_trust;				///< 1 fresh; falls when one dies having done nothing, comes back with time
 };
 
+/** One row of the trade ledger (AIPlayer::recordTrade): what units of ours of one type killed and lost this
+	* match against one enemy type, by build cost; m_theirs NULL is the type's row against everything. */
+struct AITradeRow
+{
+	const ThingTemplate *m_mine;
+	const ThingTemplate *m_theirs;
+	Real m_killed;
+	Real m_lost;
+};
+
 /** AIGroundFlood run to the end over the whole grid, quicker and in pieces.  Every cell's walkability is set
 	* before the first step, and step() hands cells out to a budget; the field it ends with is AIGroundFlood's
 	* on the same walkability whatever the budgets, since each cell's ground distance has one value whichever
@@ -283,13 +295,14 @@ class AIPlayer : public MemoryPoolObject,
 	friend class AIIdentityUSA;
 	friend class AIIdentityChina;
 	friend class AIIdentityGLA;
-	friend class AIIdentityTurkiye;
 
 public:
 
 	AIPlayer( Player *p );							///< constructor
 	
 	virtual Bool computeSuperweaponTarget(const SpecialPowerTemplate *power, Coord3D *pos, Int playerNdx, Real weaponRadius); ///< Calculates best pos for weapon given radius.
+	void noteSuperweaponAim( const Coord3D *pos );	///< remember only the final target of an issued order
+	static Bool incomeBuildingDue( Real rating, Int standing, UnsignedInt frame, Bool surplus, Bool isBlackMarket = FALSE );
 
 	/** What every computer player spent this logic frame, by job, plus whichever single one cost
 		* the most.  The slow-frame report in GameLogic.cpp could only say "players 16.2ms", which is
@@ -309,6 +322,7 @@ public:
 		* the world as the players' update finds it and writes only its own seat, so they run side by side on the
 		* logic's job pool; what the seats decide on them is still ordered seat by seat.  PlayerList::update. */
 	static void lookAllSeats( void );
+	static void forgetMapGuns( void );		///< the frame's shared list of every gun on the map is read afresh by the next to ask
 
 	/** Base building is the expensive job once the expansion convoy is out of the way, and it is a
 		* loop over the build list that calls several searches per entry. These name which one.
@@ -372,10 +386,20 @@ public: // AIPlayer interface, may be overridden by AISkirmishPlayer.  jba.
 		* TRUE when it is parked, and the caller's own order must not go out.  logRefusal writes the AI
 		* ENGAGE line for a team that goes on its own instead; a caller that logs its own passes FALSE. */
 	Bool holdTeamForWave(Team *team, const AsciiString &approach, Int pathSuffix, Bool logRefusal = TRUE);
+	/** A wave about to walk its road from way, or the flank legs: its helicopters leave it and fly the road at
+		* their own pace later, timed to reach the end with the walkers (doAirWaits).  How many were held back. */
+	Int holdWaveAircraft(AIGroup *wave, const Waypoint *way, const std::vector<Coord3D> *legs = NULL);
+	Bool isAirWaiting(ObjectID id) const;	///< held back by holdWaveAircraft and not flown yet
 	/** A script sends this team hunting or at an area: logged, and with EngageGate a team still at
 		* home parks for the next wave instead.  TRUE when it is parked, and the script's order must not go out. */
 	Bool gateTeamAttack(Team *team, const char *cause);
 	void onUnitLost(const Object *obj);		///< one of ours died: was it alone, away from a team that is still alive?
+	/** The trade ledger: a unit of ours of type mine killed (killed TRUE) or was killed by one of type theirs,
+		* worth value; Object::scoreTheKill tells both seats of every kill between enemies. */
+	void recordTrade(const ThingTemplate *mine, const ThingTemplate *theirs, Real value, Bool killed);
+	/** paper, a unit type's matchup score against one enemy kind, with what the type traded this match blended
+		* in (aiTradedScore) at this seat's rating; paper itself for a seat the skirmish AI does not run. */
+	Real tradedScore(const ThingTemplate *mine, const ThingTemplate *theirs, Real paper);
 	virtual void repairStructure(ObjectID structure);
 
 	virtual void selectSkillset(Int skillset);
@@ -409,6 +433,20 @@ public:
 	/// HEADLESS PERSONA: one line of what this seat's personality did over the match, for ai-batch
 	void logPersonaSummary(void);
 
+	/** What the observer's AI panel shows of this seat's head (InGameUI.cpp, drawAIThoughts): the last few
+		* things it decided, newest first.  The decisions write it and only the client reads it: no decision
+		* reads it back, and it is in neither the CRC nor a save, so a line here can never desync a game. */
+	struct Thought
+	{
+		UnsignedInt	frame;	///< when it was last decided
+		const char	*doing;	///< a string literal, "Builds", "Attacks with a wave", ...
+		AsciiString	what;		///< a thing template's or an upgrade's name, or empty
+	};
+	enum { THOUGHT_COUNT = 6 };
+	void noteThought(const char *doing, const AsciiString &what = AsciiString::TheEmptyString);
+	const Thought *getThought(Int back) const;	///< back 0 the newest; NULL past what it has decided so far
+	const AsciiString *getSavingFor(void) const { return m_purchases.m_key != AIPurchaseQueue::NONE ? &m_purchaseSavingFor : NULL; }
+
 	/// This rung's knobs, for any behaviour that has a difficulty-dependent decision to make.
 	const AIDifficultyProfile *getSkillProfile(void) const;
 	const AIDifficultyProfile *ratedProfile(void) const {return &m_ratedProfile;}	///< the ladder at this seat's rating alone: no -aiknobsoff, no personality
@@ -440,6 +478,7 @@ public:
 	Real gathererLineDistance( Object *gatherer, Object *pile );
 
 	Bool isLocationSafe( const Coord3D *pos, const ThingTemplate *tthing);
+	Bool crossesKnownGuns( const Coord3D *pos ) const;
 
 	/// Have the team guard a supply center.
 	void guardSupplyCenter( Team *team, Int minSupplies );
@@ -552,7 +591,6 @@ protected:
 	void doSpending(void);
 	Int bankTarget(void);																	///< what the bank keeps, from the income measured last
 	void buyUpgradesForArmy(Bool overTarget);								///< the player upgrade the standing army gets the most out of
-	void buyUnitUpgrades(Bool overTarget);									///< a side on another side's scripts: the upgrade a unit buys on its own bar
 	void addProductionForQueues(void);											///< another factory of each kind whose every factory has stayed busy
 	void trainSurplus(Int budget);												///< a unit from each idle factory, within budget
 	void trainFavoured(void);															///< a personality's favoured units, below the bank target as well
@@ -565,6 +603,10 @@ protected:
 	Real doctrineAirFloor(void) const;	///< the matchup a signature aircraft has to clear, out of reach when the known anti-air is strong
 	std::vector<AIDoctrineUnit>	m_doctrine;		///< the signature units, in template order; derived, only the trust is saved
 	std::vector<Real>	m_doctrineLoadedTrust;	///< the trust read from a save, put back once the doctrine is derived again
+	std::vector<AITradeRow>	m_trades;		///< the trade ledger, by our type's template ID and then theirs, the NULL row first
+	const AITradeRow *findTrade(const ThingTemplate *mine, const ThingTemplate *theirs) const;	///< NULL for a pair that never met
+	Bool tradesUnder(const ThingTemplate *mine, Real floor) const;	///< the type's own trade this match, sampled and weighed at this rating, is under floor
+	void noteTradedPick(const ThingTemplate *unit, const ThingTemplate *paperPick, const AIVisibleEnemy &enemy, Real score, Real paper);	///< AI TRADE: the ledger changed a pick that was bought
 	Bool				m_doctrineReady;				///< m_doctrine has been derived
 	Int					m_doctrineKind;					///< the PRODUCTION_KIND most of the signature is, -1 for none
 	Int					m_doctrineSpent;				///< money spent on signature units ...
@@ -611,6 +653,7 @@ protected:
 	Bool placeNear(const ThingTemplate *tmpl, const Coord3D *center, Real innerRadius, Bool walkOutward, Coord3D *spotOnly = NULL, Bool homeOnly = FALSE, Real homeReachScale = 1.0f, Bool anySide = FALSE);	///< the nearest legal, safe spot by the ground from center, queued for a dozer, or only written to spotOnly. walkOutward keeps searching further out as the near ground fills; homeOnly holds any building to the base's edge as staysHome holds its own; homeReachScale over 1 stretches that edge and its rings, past the base only on the side away from the enemy; anySide is richRoom's walk outward to the map's end on its own cursor, kept only out of an enemy's base
 	Bool richRoom(const ThingTemplate *tmpl, Coord3D *spotOnly);	///< a full base's last try: from the base's middle out to the end of the map, nearest by the ground first, out of any enemy's base
 	Bool homeSpotFor(const ThingTemplate *tmpl, Coord3D *spot);	///< a safe spot inside the base for a plan entry whose own spot is unsafe, then on the stretched edge behind it
+	Bool doctrineLot(const ThingTemplate *tmpl, Coord3D *lot, Real *radius);	///< the home lot the next signature factory goes on while trainDoctrine still wants one, which placeNear keeps everything else off
 	Bool queueExtraFactory(Object *dozer, KindOfType kind, Bool doctrine = FALSE);	///< one more of this factory, beside a held expansion or around the base, once the ones standing fall behind their queues; the doctrine's without waiting for that
 	Bool holdsExtraFactory(const ThingTemplate *tmpl);	///< a factory of a kind already standing or going up, while the ones standing keep up with their queues
 	const ThingTemplate *nextBaseDefense(Object *dozer);	///< the base defence off this dozer's buttons that the base has fewest of, NULL for none
@@ -648,6 +691,12 @@ protected:
 	void computeShuttleFront(Waypoint *way, AIGroup *wave);	///< where the transport Chinooks put this wave's units down
 	Int loadShuttle(Object *ship);	///< call the attack teams' ground units at home into one Chinook; how many were called
 	Bool flightIsQuiet(const Coord3D *from, Real x, Real y) const;	///< a straight flight crosses nothing the AI has seen shoot
+	Bool shuttleFrontPays(void) const;	///< the last wave's drop is far enough out to fly its units to
+	Object *dozerWorthFlying(Object *ship, Object **site, Coord3D *goal);	///< a dozer at home bound for a far point that this Chinook gets there clearly sooner
+	Bool loadDozerShuttle(Int slot, Object *ship);	///< call such a dozer aboard the Chinook of m_shuttle[slot] instead of troops
+public:
+	Bool isFerriedDozer(ObjectID dozer) const;	///< a transport Chinook is flying this dozer to its site, or waiting for it to board
+protected:
 	void doHelixes(void);	///< China's Helixes: the upgrade the enemy army calls for, healers behind the wave, bomb raids
 	void doAbilities(void);	///< the units press their own buttons: laser lock, manual shots, area weapons, walk-up specials, toggles, suicides
 	Bool abilityUnitBusy(const Object *obj) const;	///< mid-ability, or a job that owns its orders
@@ -665,6 +714,15 @@ protected:
 	Bool abilityDetonate(Object *obj, const struct AIAbilityButton &entry);
 	Bool abilityHack(Object *obj, const struct AIAbilityButton &entry, Object *victim);
 	Int walkUpsInFlight(std::vector<ObjectID> *taken) const;	///< our units walking to, or busy with, a walk-up special right now; taken gets their targets
+	/** walkUpsInFlight's answer, kept while doAbilities weighs one button after another and dropped by every order
+		* it gives, since an order starts a special or ends one. */
+	struct WalkUpCount
+	{
+		Bool counted;
+		Int count;
+		std::vector<ObjectID> taken;
+	};
+	WalkUpCount *m_walkUpCount;		///< NULL outside doAbilities
 	Bool walkIsCovered(const Object *obj, const Coord3D *to) const;	///< no step of the straight walk to 'to' where its map has the enemy over us
 	void steerAircraft(void);	///< aircraft off strikes whose flight crosses known anti-air, onto clear ones or home
 	void huntSuperweapon(void);	///< the rung's share of the air force at a known enemy superweapon
@@ -676,14 +734,18 @@ protected:
 	void steerAmbulance(Int slot, const std::vector<AIKnownGun> &guns);	///< one Ambulance's job this pass
 	void upgradeHelix(Object *helix, Int role, AIEnemyComposition *enemy, Bool *enemyRead);	///< the upgrade this Helix's job or the enemy army calls for
 	void collectKnownGuns(std::vector<AIKnownGun> *guns) const;	///< every enemy gun this AI knows of, in object list order
-	void readKnownGuns(std::vector<AIKnownGun> *guns) const;	///< ... read off the objects; collectKnownGuns keeps it for the frame
+	void readKnownGuns(std::vector<AIKnownGun> *guns, Bool antiAirOnly = FALSE) const;	///< ... read off the objects; collectKnownGuns keeps it for the frame.  antiAirOnly: only those with an air reach
 	mutable std::vector<AIKnownGun> m_knownGuns;	///< collectKnownGuns' answer, for the rest of the frame it was read on
 	mutable UnsignedInt m_knownGunsFrame;					///< the frame of it, plus one; 0 for none
+	const std::vector<AIKnownGun> &knownAirGuns() const;	///< the anti-air ones, kept apart from collectKnownGuns' copy
+	mutable std::vector<AIKnownGun> m_knownAirGuns;	///< knownAirGuns' answer, for the rest of the frame it was read on
+	mutable UnsignedInt m_knownAirGunsFrame;				///< the frame of it, plus one; 0 for none
 	void steerHealer(Int slot, const std::vector<AIKnownGun> &guns);	///< a healer over our hurt behind the line, clear of every known gun
 	void flyRaid(Int slot, const std::vector<AIKnownGun> &guns);	///< a raider's bomb run on an enemy building, in and out the quiet side
 	Bool pickRaidTarget(const Object *raider, const std::vector<AIKnownGun> &guns, Object **target, Coord3D *entry, Int *gunsOnRun) const;
 	Coord3D rearOf(const Coord3D *from, const std::vector<AIKnownGun> &guns, Real margin) const;	///< the nearest point toward home no known gun reaches by margin
 	Bool isGunshipRider(const Object *obj) const;	///< infantry loadGunships may put in a transport
+	Bool carrierWaitsForRiders(const Object *obj) const;	///< an infantry carrier too empty to leave home for a fight
 	void sendIdleAttackTeams(void);	///< attack teams standing at home join the next wave instead of waiting for the script's signal
 	Real addHomeStrays(AIGroup *wave) const;	///< the default team's fighters idle at home go with the wave
 	Real knownFirepowerNear(const Coord3D *pos, const AIThreatMix *mix = NULL);	///< what this AI has seen that can shoot, near a point; mix as chooseApproachLabel's
@@ -773,9 +835,6 @@ protected:
 	/** findFactory's answers with busyOK, kept while selectTeamToBuild weighs which teams may be built: nothing
 		* in that pass trains or sells anything, and a hundred teams asked a few units each. NULL outside it. */
 	std::vector< std::pair<const ThingTemplate *, Object *> > *m_factoryAnswers;
-	void sendForSpotters( TeamInQueue *team, const Object *gun );	///< a gun that fires past its own sight came out for this team: train its spotters
-	Bool replaceSpotter( void );				///< a team in the field has a gun that fires past its own sight and no spotter left: train it one
-	void askForTrainer( const ThingTemplate *unit );	///< no building of ours trains this unit: put up the plan's one that does
 	void queueUnits( void );						///< Check the team build list, & queue up units at any idle factories.
 	void checkForSupplyCenter( BuildListInfo *info, Object *bldg);
  	void queueSupplyTruck(void);
@@ -789,7 +848,6 @@ protected:
 	Real strikeEconomyWeight( void );	///< the rung's m_strikeEconomyWeight for a skirmish AI, 0 for a campaign one
 	Real strikeThreatWeight( void );	///< the rung's m_strikeThreatWeight for a skirmish AI, 0 for a campaign one
 	Real strikeSuperweaponWeight( void );	///< what a known enemy superweapon is worth to a strike, in its prices; 0 for a campaign AI
-	void noteSuperweaponAim( const Coord3D *pos );	///< remember a spot, so the next shot goes elsewhere
 
 protected:
 
@@ -821,7 +879,7 @@ protected:
 	void personaSortie(void);										///< Attacker and Rusher on a rung that does not mass: the rush and the regular sorties of what idles at home
 	void sendSpareGuards(void);									///< what idles at home past the rung's share of the army goes out as a wave of its own
 	Real collectSpareGuards(std::vector<Object *> *spares, Real *keepShare, Real *idleAtHome, Real *armyPower);	///< those units and their power; none under -aiknobsoff pressure
-	void logHomeTally(void);										///< AI HOME: the army at home and away at game minutes 15 and 25; read by nothing
+	void logHomeTally(void);										///< AI HOME: the army at home and away every five game minutes; read by nothing
 	Bool pressureHere(void) const;								///< -aiknobsoff pressure is not on this seat
 	void defendAlly(void);												///< Supporter: idle units at home go to an ally's base when it is hit
 	void postTeamRequests(void);									///< what this AI asks of its allies, every wave tick
@@ -834,6 +892,8 @@ protected:
 	void shareSurplusWithAllies(Int bank, Int target);	///< Economist: who gets what out of the bank (the hook only)
 	AsciiString sneakyLane(const Coord3D *from, const AsciiString &requested, Int pathSuffix);	///< Sneaky: the back door or the flank
 
+	Thought				m_thoughts[ THOUGHT_COUNT ];	///< a ring, m_thoughtCount % THOUGHT_COUNT the next to write
+	Int						m_thoughtCount;
 	AIPersonality	m_persona;
 	Bool					m_personaFromRandom;	///< the seat said Random and this was drawn
 	Bool					m_rushSent;
@@ -890,6 +950,8 @@ protected:
 		Bool				aborted;		///< hit on the way out, and putting its load down where it was
 		Coord3D			drop;				///< where this trip puts them down
 		Coord3D			home;				///< where it waits and loads; set the first time it loads
+		ObjectID		dozer;			///< a dozer this trip flies to its build site instead of troops; INVALID_ID for troops
+		ObjectID		site;				///< the structure that dozer was driving to put up; INVALID_ID for one sent ahead of a site
 	};
 	enum { MAX_TRANSPORT_CHINOOKS = 4 };
 	ShuttleChinook	m_shuttle[ MAX_TRANSPORT_CHINOOKS ];
@@ -989,13 +1051,10 @@ protected:
 	std::vector<UnsignedShort> m_groundFromThreats;
 	std::vector<Coord3D> m_groundThreatsAt;
 	UnsignedInt m_groundThreatsBridges;
-	/* Each field's walk generation (PathfindCell::getWalkGeneration) when it was read, and whether anything has
-		 asked for it yet.  One flooded ahead answers only while the ground is the ground it read; once asked it
-		 holds as a field flooded on the ask always did, until the point or the bridges change. */
+	/* Each field's walk generation (PathfindCell::getWalkGeneration) when it was read.  A field answers only
+		 while the ground is the ground it read, as a loaded game's does, which floods again when asked. */
 	UnsignedInt m_groundFromBaseWalk;
-	Bool m_groundFromBaseAsked;
 	UnsignedInt m_groundThreatsWalk;
-	Bool m_groundThreatsAsked;
 	/* One of those two flooding over frames before anything asks for it (stepGroundFields), finished on the
 		 spot if something does.  Not xferred either: a load floods again when asked. */
 	AIGroundField m_groundFlood;
@@ -1022,6 +1081,8 @@ protected:
 	Real m_baseRadius; // Radius of the initial build list of structures.
 	Int			m_placementRing;	///< ground distance (AIGroundFlood units) placeNear starts trying spots at when it may walk outward
 	Int			m_farRing;			///< the same for richRoom's walk past the base's edge to the end of the map
+	Bool		m_farNarrow;		///< richRoom's walk keeps one cell round other buildings, not three: a walk at three found no room anywhere
+	Bool		m_buildSearchNarrow;	///< the dozer's search keeps one cell round other buildings: its walk at three found nothing
 	/** A home search placeNear came back empty from, and when it may be asked again. */
 	struct PlacementMiss
 	{
@@ -1064,6 +1125,7 @@ protected:
 	Bool isAtHome(const Coord3D *pos) const;			///< within two base radii of the base center, and nearer it than any start an enemy holds
 	Bool atEnemyDoor(const Coord3D *pos) const;		///< nearer a start this AI knows an enemy holds than its own base center
 	Bool isBaseUnderAttack(void) const;						///< hit lately, with a known enemy that can shoot standing at home
+	Bool armorAtHome(void) const;
 	Object *homeIntruder(Int *count, std::vector<AIVisibleEnemy> *army) const;	///< the enemy nearest the base center while the base is under attack
 	Object *baseSquatter(Int *count, std::vector<AIVisibleEnemy> *army) const;	///< the known enemy nearest the base center inside the base, hit or not, a building and a worker included
 	void defendHome(void);												///< a base under attack trains fighters from its bank and sends its idle units in
@@ -1076,6 +1138,14 @@ protected:
 		* wave tick, decides how big a wave has to be and whether the guards at home go as well. */
 	void updatePressure(void);
 	void sendIdleUnitsHunting(void);							///< attack units idle at the end of their road, and the guards once the enemy is finished
+	/** The lobby's Fearless AI box (GameLogic::isFearlessAI) on a seat that runs its own AI: no team parked, no
+		* wave held, no retreat, no wait at the guns, and every fighter not already fighting sent at the enemy. */
+	Bool fearlessHere(void);
+	void fearlessPush(void);											///< the wave tick's whole job under Fearless AI
+	Bool fearlessSearchSpot(Player *enemy, const Coord3D *enemyAt, Coord3D *spot, Object **building = NULL, Bool pastBuildings = FALSE) const;	///< where a fearless unit with nothing to hit looks next; pastBuildings skips the known buildings, for a unit that cannot hurt them
+	Bool fearlessKnowsWhere(Player *enemy) const;	///< a building of his known, or a unit of his on the ledger
+	Bool findsHiddenBuildings(const Object *obj) const;	///< a detector that sees camouflaged buildings, not a scout
+	void buyHiddenBuildingFinder(void);					///< the cheapest such detector, when none stands or is on order
 	Bool holdsTeamsForWaves(void) const;					///< this rung parks attack teams at the current level
 	Bool readyToPush(void);												///< the economy is in and the opening is over: attack teams may leave home
 	Bool waveGoes(Real power, UnsignedInt heldFrames);	///< what is parked, worth this, leaves now
@@ -1114,6 +1184,22 @@ protected:
 	};
 	std::vector<FlankMarch> m_flankMarches;
 	void doFlankMarches(void);					///< the next leg for a march whose units reached the last one or stand idle
+public:
+	/// Helicopters held back from a wave that walks, until their own pace brings them to the road's end with it
+	struct AirWait
+	{
+		std::vector<ObjectID>	air;		///< the helicopters still waiting
+		std::vector<ObjectID>	ground;	///< the walkers they time themselves by
+		std::vector<Coord3D>	route;	///< the road to its end: its waypoints, or the flank legs
+		UnsignedInt						way;		///< the road's first waypoint, 0 when the wave went round on the flank legs
+		UnsignedInt						since;	///< when the wave left
+		UnsignedInt						due;		///< past this frame a wave held up on its road gets its helicopters anyway
+	};
+	/// the waits in a save of this AIPlayer version (55 on; an older one loads none), public for the save test
+	static void xferAirWaits(Xfer *xfer, std::vector<AirWait> &waits, UnsignedByte version);
+protected:
+	std::vector<AirWait> m_airWaits;
+	void doAirWaits(void);					///< fly each waiting helicopter once the walkers are no further from the end than it is, in time
 	/** The attention budget (-aiknobsoff attention): a rated count of unit looks a game second, banked up to a few
 		* seconds' worth, spent by the tactics, the answers to fire, the units' buttons and the hurt pull-outs.  A unit
 		* the bank cannot pay for keeps its last order.  Build, wave and expansion orders never spend it. */
@@ -1149,6 +1235,7 @@ protected:
 		Bool				stealth;		///< it can go invisible
 	};
 	std::map<ObjectID, SeenEnemy> m_seenEnemies;
+	const SeenEnemy *newestUnlookedSighting(Int enemyNdx) const;	///< the newest sighting of his on ground nobody has looked at since
 	/** The enemies in sight on a ledger turn, with their owners' indices: scanEnemies fills it, on a worker in
 		* lookAllSeats, and rememberEnemies writes it into the ledger on the logic thread, since a map node is a pool
 		* allocation.  Cleared, never shrunk, so a job grows it only past its largest turn.  Frame-local, not saved. */
@@ -1324,8 +1411,12 @@ protected:
 	void restoreMood(Object *obj, TacticalStep *step);
 	Bool pickTacticalSpot(const Object *obj, const Coord3D *from, const Coord3D *awayFrom, Real distance,
 		const Coord3D *mustReach, Real reach, Coord3D *spot);
-	void spotterStandOff(Object *obj, TacticalStep *step);	///< a spotter backs out of the nearest armed enemy's reach, keeping it in sight
 };
+
+// The AI APM log line's counts (AIPlayer.cpp): an order given during a computer seat's own pass, kind its command
+void AIActions_noteOrder( const Object *obj, Int kind );
+void AIActions_noteUnitProduction( const Object *factory );
+void AIActions_noteUpgrade( const Object *factory );
 
 #endif // _AI_PLAYER_H_
 

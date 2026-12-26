@@ -319,12 +319,6 @@ public:
 	Real															m_barrelArtPitch;					///< with that: how far the barrel's mesh is modelled above level at rest, taken off the drawn pitch
 	AsciiString												m_landingGearSubObject;		///< a sub-object shown on the ground and hidden once the object is m_landingGearUpHeight above it
 	Real															m_landingGearUpHeight;
-	Real															m_quadMaxTilt;				///< radians; above zero, the model is drawn flying as a quadcopter (applyQuadAttitude)
-	Real															m_quadTiltGravity;		///< distance per second squared: a horizontal acceleration this size tilts it 45 degrees
-	Real															m_quadTiltDrag;				///< per second: a steady speed tilts it as far as that speed times this as an acceleration
-	DurationFramesReal															m_quadTiltTime;				///< logic frames the speed and the tilt take to follow
-	DurationFramesReal															m_quadYawTime;				///< logic frames the nose takes to come round to the heading
-	Real															m_quadMaxDiveTilt;		///< radians; above zero, a descending quad's nose follows its path down, up to this
 #ifdef CACHE_ATTACH_BONE
 	mutable Bool											m_attachToDrawableBoneOffsetValid;
 #endif
@@ -349,6 +343,7 @@ public:
 	// ugh, hack
 	virtual const W3DModelDrawModuleData* getAsW3DModelDrawModuleData() const { return this; }
 	virtual StaticGameLODLevel getMinimumRequiredGameLOD() const { return m_minLODRequired;}
+	virtual void appendModelNames( std::vector<AsciiString> &names ) const;
 
 private:
 	static void parseConditionState( INI* ini, void *instance, void * /*store*/, const void* /*userData*/ );
@@ -377,11 +372,18 @@ public:
 
 	/// the draw method
 	virtual void doDrawModule(const Matrix3D* transformMtx);
+	virtual Bool canDrawInJob() const;
+	static void startDrawPass();	///< before the drawables are drawn: what they find lit replaces the last pass's
 	virtual void buildRenderObjects( Bool madeInTick );
 
+	/// the name the render object was made from; under a mod it keeps the "M<n>~" its Get_Name drops
+	const AsciiString& getCurrentModelName() const { return m_curState->m_modelName; }
 	/// Hands the frame's lit headlights to the Direct3D 11 frame, nearest the camera first.  Once a
 	/// frame, after the smooth motion has placed every model and before anything is drawn.
 	static void lightHeadlights(const Vector3& cameraPosition);
+	/// What a model's showing HEADLIGHT beams light in front of it, as one of RenderLighting::SetHeadlights';
+	/// FALSE when none shows.
+	static Bool headlightOf(RenderObjClass *model, float light[8]);
 	/// The night lights for the frame's per pixel slots (FireLights.h's NightLights): of the lit
 	/// structures, lamps and searchlights last drawn and the lamp props, the NightLights::MAX_LIGHTS in
 	/// view nearest the camera into out; returns how many.  Keeps every lamp card in view for drawNightGlows,
@@ -393,6 +395,8 @@ public:
 	/// culls by: the sphere round its parts posed at this frame.  FALSE, and the sphere untouched,
 	/// for every other render object.
 	static Bool getPosedBoundingSphere(RenderObjClass *robj, SphereClass &sphere);
+	/// one getPosedBoundingSphere has a sphere for
+	static Bool isCulledByPose(const RenderObjClass *robj);
 	virtual void setShadowsEnabled(Bool enable);
 	void holdShadowOff(void);			///< this model's own shadow off, not the contact patch (W3DFractureDraw's fragments cast instead); asked again each picture
 	virtual void releaseShadows(void);	///< frees all shadow resources used by this module - used by Options screen.
@@ -412,6 +416,7 @@ public:
 
 	virtual Bool isVisible() const;
 	virtual void reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle);
+	virtual Bool reactToTransformChangeInJob();
 	virtual void reactToGeometryChange() { }
 	/// Ragdoll option: the last hit, which pushes the body when the soldier dies (W3DRagdoll.h)
 	virtual void reactToImpact( const Coord3D &pos, Real radius, const Coord3D *source, DamageType damageType );
@@ -480,12 +485,14 @@ public:
 	virtual const ObjectDrawInterface* getObjectDrawInterface() const { return this; }
 
 	///@todo: I had to make this public because W3DDevice needs access for casting shadows -MW 
-	inline RenderObjClass *getRenderObject() { return m_renderObject; }
+	inline RenderObjClass *getRenderObject() const { return m_renderObject; }
 	virtual Bool updateBonesForClientParticleSystems( void );///< this will reposition particle systems on the fly ML
 
 	virtual void onDrawableBoundToObject();
 	virtual void setTerrainDecalSize(Real x, Real y);
 	virtual void setTerrainDecalOpacity(Real o);
+	virtual void leaveObject();
+	virtual void returnToScene();
 
 protected:
 
@@ -498,15 +505,16 @@ protected:
 	void handleClientTurretPositioning();
 	void handleClientRecoil();
 	void recalcBonesForClientParticleSystems();
-	void stopClientParticleSystems();
+	virtual void stopClientParticleSystems();
 	void doHideShowSubObjs(const std::vector<ModelConditionInfo::HideShowSubObjInfo>* vec);
 	virtual void adjustTransformMtx(Matrix3D& mtx) const;
+	void moveRenderObject();		///< to where the drawable stands
+	Bool leavesNothingBehind() const;	///< this move adds no track, no cap on one and no step through snow
 
 	Real getCurAnimDistanceCovered() const;
 	Bool setCurAnimDurationInMsec(Real duration);
 
 	UnsignedInt stepGroundMotion(Real& forward, Real& turn);	///< distance driven along the heading and angle turned since the last call; returns the logic frames between
-	void applyQuadAttitude(Matrix3D& mtx);	///< replaces the rotation with a quadcopter's, from how the drawable has moved
 
 
 	inline Bool getFullyObscuredByShroud() const { return m_fullyObscuredByShroud; }
@@ -562,15 +570,6 @@ private:
 	Coord3D												m_groundMotionPos;								///< where stepGroundMotion last saw the unit
 	Real													m_groundMotionAngle;
 	UnsignedInt										m_groundMotionFrame;							///< and on which logic frame, 0 before the first call
-	struct QuadAttitude
-	{
-		UnsignedInt	frame;		///< the logic frame last stepped on, 0 before the first
-		Coord3D			pos;			///< where the drawable was then
-		Real				velX, velY, velZ;	///< smoothed velocity, per second
-		Real				leanX, leanY;	///< smoothed tilt toward world x and y, radians
-		Real				yaw;
-		Bool				velKnown;	///< velX and velY hold a measured speed
-	}															m_quad;
 	Bool													m_fullyObscuredByShroud;
 	Bool													m_shadowEnabled;	///< cached state of shadow.  Used to determine if shadows should be enabled via options screen.
 	Bool													m_hasModelShadow;	///< this drawable's shape is being cast by the tree buffer, so it wants no decal of its own
@@ -581,6 +580,7 @@ private:
 	Real													m_terrainDecalSizeX;							///< the size setTerrainDecalSize last asked for, 0 for the template's; put back on every rebuilt decal
 	Real													m_terrainDecalSizeY;
 	TerrainTracksRenderObjClass*	m_trackRenderObject;							///< This is rendered under object
+	Vector3												m_wadedFrom;											///< where a soldier's trail through lying snow has come to
 	ParticleSystemIDVec						m_particleSystemIDs;							///< The ID numbers of the particle systems currently running.
 	std::vector<ModelConditionInfo::HideShowSubObjInfo>		m_subObjectVec;
 	Bool													m_hideHeadlights;
@@ -601,6 +601,7 @@ private:
 		UnsignedInt									askedFrame;					///< the logic frame of this slot's last ask
 	};
 	ProjectileShown								m_projectileShown[WEAPONSLOT_COUNT];	///< what doHideShowProjectileObjects last applied to each slot
+	Bool													m_flashesHidden;	///< handleClientRecoil left every muzzle flash hidden, and no part was shown or hidden by name since
 	void applyConditionStateSubObjects(const ModelConditionInfo& state);
 	void applyHideShowSubObjs(const std::vector<ModelConditionInfo::HideShowSubObjInfo>* vec);
 	void applySubObjectVec();
@@ -617,7 +618,6 @@ private:
 	void adjustAnimSpeedToMovementSpeed();
 	static void hideAllMuzzleFlashes(const ModelConditionInfo* state, RenderObjClass* renderObject);
 	void hideAllHeadlights(Bool hide);
-	Bool headlightBeam(Vector3& origin, Vector3& direction, Real& reach) const;
 #if defined(_DEBUG) || defined(_INTERNAL)	//art wants to see buildings without flags as a test.
 	void hideGarrisonFlags(Bool hide);
 #endif
@@ -631,6 +631,9 @@ private:
 	Bool													m_ragdollDying;			///< the condition flags this module last applied hold DYING
 	W3DRagdoll::SavedPose*				m_ragdollSaved;			///< a loaded save's body, put on the ragdoll that is made for it, or NULL
 };
+
+/// the skin this machine sees on draw's object when it shows this model, 0 for none; the debris asks too
+Int ownerSkin( const Drawable *draw, const AsciiString &modelName );
 
 #endif // __W3DModelDraw_H_
 

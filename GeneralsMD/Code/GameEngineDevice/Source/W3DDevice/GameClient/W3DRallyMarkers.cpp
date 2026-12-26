@@ -101,8 +101,8 @@ const Real FOG_SHADE = 0.8f;
 const Real SHROUD_SHADE = 0.55f;
 const UnsignedInt SEEN_KEEP_MS = 1000;	///< a building not handed over this long is forgotten: selected again it grows again
 
-/// the side's pennant: America swallow-tailed, China stepped, the GLA torn, Turkiye cut at 30 degrees
-enum { FINISH_AMERICA, FINISH_CHINA, FINISH_GLA, FINISH_TURKIYE, FINISH_COUNT };
+/// the side's pennant: America swallow-tailed, China stepped, the GLA torn
+enum { FINISH_AMERICA, FINISH_CHINA, FINISH_GLA, FINISH_COUNT };
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////
 // SMALL HELPERS
@@ -165,7 +165,7 @@ enum Piece
 const char *const PIECE_NAMES[ P_COUNT ] =
 {
 	"RallyBandInlay", "RallyBandShell", "RallyPing", "RallyFoot",
-	"RallyPennantAmerica", "RallyPennantChina", "RallyPennantGla", "RallyPennantTurkiye",
+	"RallyPennantAmerica", "RallyPennantChina", "RallyPennantGla",
 };
 
 struct Atlas
@@ -1213,8 +1213,6 @@ Int W3DRallyMarkers_finishOf( const AsciiString &side )
 		return FINISH_CHINA;
 	if( side.startsWithNoCase( "GLA" ) )
 		return FINISH_GLA;
-	if( side.startsWithNoCase( "Turkiye" ) )
-		return FINISH_TURKIYE;
 	return FINISH_AMERICA;
 }
 
@@ -1353,8 +1351,12 @@ void W3DRallyMarkers_endTake( void )
 		makeBeacon( points[ p ].x, points[ p ].y, points[ p ].z, points[ p ].finish, points[ p ].tint,
 								points[ p ].clickMs, 1.0f, 1.0f, FALSE, FALSE );
 
-	// the cursor aiming a rally point: a ghost frame under it, ghost rails from each building's natural point
-	if( TheMouse != NULL && TheMouse->getMouseCursor() == Mouse::SET_RALLY_POINT )
+	// the rally order armed (B or its button): a ghost frame under the cursor, ghost rails from each
+	// building's natural point. A factory merely selected shows the same cursor over every patch of
+	// ground, and a ghost following it all match was clutter (player report, 2026-12-14)
+	const CommandButton *armed = TheInGameUI != NULL ? TheInGameUI->getGUICommand() : NULL;
+	if( TheMouse != NULL && TheMouse->getMouseCursor() == Mouse::SET_RALLY_POINT
+			&& armed != NULL && armed->getCommandType() == GUI_COMMAND_SET_RALLY_POINT )
 	{
 		ICoord2D pixel = TheMouse->getMouseStatus()->pos;
 		Coord3D aim;

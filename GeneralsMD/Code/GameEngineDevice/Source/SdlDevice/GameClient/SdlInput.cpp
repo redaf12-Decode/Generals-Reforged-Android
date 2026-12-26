@@ -22,7 +22,6 @@
 
 #include "GameClient/Display.h"
 #include "GameClient/IMEManagerPosix.h"
-#include "GameClient/TouchControls.h"
 #include "SdlDevice/GameClient/SdlInput.h"
 #include "SdlDevice/GameClient/SdlTouchGesture.h"
 #include "SdlDevice/GameClient/SdlKeyTable.h"
@@ -79,49 +78,6 @@ PosixIMEManager *theIME( void )
 UnsignedInt milliseconds( Uint64 timestampNs )
 {
 	return (UnsignedInt)(timestampNs / 1000000u);
-}
-
-SDL_FingerID theMouseFinger = 0;	///< the finger SDL is turning into the mouse, while theMouseFingerDown
-Bool theMouseFingerDown = FALSE;
-
-/* SDL makes the first finger down the mouse and every other finger only a finger (SDL_touch.c, its
-	 touch_mouse_events).  The mouse events already carry that one to the touch controls, so it is only
-	 followed here to know which finger it is, by the same rule; the others go to the controls straight,
-	 which is how a thumb on the stick and a thumb on the arc work at once, and how a second finger on
-	 the map makes the pan and pinch gesture. */
-void touchFinger( const SDL_TouchFingerEvent &finger, Uint32 type )
-{
-	if (finger.touchID == SDL_MOUSE_TOUCHID || finger.touchID == SDL_PEN_TOUCHID)
-		return;
-	const Bool down = type == SDL_EVENT_FINGER_DOWN;
-	const Bool up = type == SDL_EVENT_FINGER_UP || type == SDL_EVENT_FINGER_CANCELED;
-	if (theMouseFingerDown && finger.fingerID == theMouseFinger)
-	{
-		if (up)
-			theMouseFingerDown = FALSE;
-		return;
-	}
-	if (down && !theMouseFingerDown)
-	{
-		theMouseFingerDown = TRUE;
-		theMouseFinger = finger.fingerID;
-		return;
-	}
-
-	SDL_Window *window = SdlInput_gameWindow();
-	if (window == NULL)
-		return;
-	Int windowWidth = 0, windowHeight = 0;
-	SDL_GetWindowSize( window, &windowWidth, &windowHeight );
-	Int x, y;
-	SdlInput_toGamePixels( finger.x * windowWidth, finger.y * windowHeight, x, y );
-	const Int64 id = (Int64)finger.fingerID;
-	if (down)
-		TouchControls_pointerDown( id, x, y );
-	else if (up)
-		TouchControls_pointerUp( id, x, y );
-	else
-		TouchControls_pointerMove( id, x, y );
 }
 
 }  // namespace
@@ -191,7 +147,8 @@ Bool SdlInput_dispatch( const SDL_Event &event )
 
 #if defined(ZH_PLATFORM_ANDROID)
 	// Touch first: the gestures here are the RTS's (a long press is a right click, two fingers
-	// zoom), and SDL's own touch-to-mouse emulation runs beside them for the plain taps.
+	// zoom).  A press on the twin-thumb HUD is handed from SdlTouch::handleEvent to TouchControls
+	// before the gesture reads it.  SDL's touch-to-mouse emulation is off (createWindowAndroid).
 	if (SdlInput_dispatchAndroid( event ))
 		return TRUE;
 #endif
@@ -223,12 +180,6 @@ Bool SdlInput_dispatch( const SDL_Event &event )
 					&& theIME() != NULL)
 				theIME()->enterPressed();
 			UnsignedByte dik = SdlKeyTable_dikFor( event.key.scancode );
-#ifdef __ANDROID__
-			// Back, trapped (SdlGameEngine.cpp), is Escape: every screen's way out.  Not in SdlKeyTable, where
-			// a desktop keyboard's browser Back key would have become Escape as well.
-			if (event.key.scancode == SDL_SCANCODE_AC_BACK)
-				dik = DIK_ESCAPE;
-#endif
 			if (dik != 0 && SdlKeyboard::active() != NULL)
 				SdlKeyboard::active()->addKey( dik, down );
 			return TRUE;
@@ -294,8 +245,7 @@ Bool SdlInput_dispatch( const SDL_Event &event )
 		case SDL_EVENT_FINGER_MOTION:
 		case SDL_EVENT_FINGER_UP:
 		case SDL_EVENT_FINGER_CANCELED:
-			touchFinger( event.tfinger, event.type );
-			return TRUE;
+			return TRUE;		// SDL already makes the first finger down the mouse
 
 		case SDL_EVENT_WINDOW_MOUSE_ENTER:
 		case SDL_EVENT_WINDOW_MOUSE_LEAVE:
@@ -338,6 +288,9 @@ void SdlInput_initAndroid( void )
 	// only, so the engine has one initialisation strategy and one owner for each subsystem.
 	if (!SDL_WasInit( SDL_INIT_GAMEPAD ))
 		LOGW( "SDL_INIT_GAMEPAD is not up: gamepads will not be reported (video still runs)" );
+
+	// no finger of the last session survives a pause or a resume
+	SdlTouch::reset();
 
 	LOGI( "SdlInput_initAndroid: done" );
 }

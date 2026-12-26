@@ -312,7 +312,7 @@ public:
 		MSG_META_TOGGLE_ATTACKMOVE,									///< enter attack-move mode
 		MSG_META_TOGGLE_FORCEATTACK,								///< arm force fire for the next order click (fork)
 		MSG_META_HOLD_POSITION,											///< hold position: guard in place, no pursuit (fork)
-		MSG_META_AUTO_GARRISON,											///< selected infantry garrison the buildings around them (fork)
+		MSG_META_AUTO_GARRISON,											///< selected infantry board the transports around them, then the buildings (fork)
 		MSG_META_AUTO_REPAIR,												///< selected units go to their own nearest building that mends them (fork)
 		MSG_META_TOGGLE_GUARD,											///< arm guard for the next order click or drag (fork)
 		MSG_META_TOGGLE_MOVE,												///< arm a plain move for the next order click or drag (fork)
@@ -322,7 +322,7 @@ public:
 		MSG_META_TOGGLE_COMMAND_TAB_BUILDINGS,			///< open/close the control bar's Buildings tab, client only (fork)
 		MSG_META_TOGGLE_COMMAND_TAB_GROUND,					///< open/close the Ground tab (fork)
 		MSG_META_TOGGLE_COMMAND_TAB_AIRCRAFT,				///< open/close the Aircraft tab (fork)
-		MSG_META_TOGGLE_COMMAND_TAB_DEFENSE,				///< the sidebar's fourth tab (Ctrl+R, vehicles: tabs go by place); nothing in the Classic bar (fork)
+		MSG_META_TOGGLE_COMMAND_TAB_DEFENSE,				///< the removed Red Alert style sidebar's fourth tab; does nothing, kept so the numbering stays (fork)
 		
 		MSG_META_BEGIN_CAMERA_ROTATE_LEFT,
 		MSG_META_END_CAMERA_ROTATE_LEFT,
@@ -498,9 +498,9 @@ public:
 		MSG_META_SIGNAL_DEFEND,											///< smoke for the allies: defend here (fork)
 		MSG_META_SIGNAL_ATTENTION,									///< smoke for the allies: look here (fork)
 		MSG_META_REQUEST_MONEY,											///< ask the allies for money: the computer's team board and a chat line (fork)
-		MSG_META_SELL_MODE,													///< enter the sidebar's sell cursor (Red Alert scheme, fork)
-		MSG_META_REPAIR_MODE,												///< enter the sidebar's repair cursor (Red Alert scheme, fork)
-		MSG_META_BEGIN_WAYPOINTS_KEY,								///< second waypoint-mode key held, Z under Red Alert (fork)
+		MSG_META_SELL_MODE,													///< the removed sidebar's sell cursor; does nothing, kept so the numbering stays (fork)
+		MSG_META_REPAIR_MODE,												///< the removed sidebar's repair cursor; does nothing, kept so the numbering stays (fork)
+		MSG_META_BEGIN_WAYPOINTS_KEY,								///< second waypoint-mode key held (fork)
 		MSG_META_END_WAYPOINTS_KEY,									///< that key let go (fork)
 		MSG_META_OBSERVER_CAMERA_FREE,							///< observer HUD: free camera (fork; only while watching)
 		MSG_META_OBSERVER_CAMERA_FOLLOW,						///< observer HUD: follow the selected seat
@@ -690,7 +690,7 @@ public:
 		MSG_DO_FORMATION_ATTACKMOVETO,							///< (location...) the same curve, taken as an attack move (fork)
 		MSG_DO_FORMATION_FORCEATTACK,								///< (location...) the same curve, each unit force firing its own point (fork)
 		MSG_DO_FORMATION_GUARD,											///< (location...) the same curve, each unit guarding its own point (fork)
-		MSG_PLACE_SIGNAL,														///< (location, Int SignalKind) smoke only the sender's allies are shown (fork)
+		MSG_PLACE_SIGNAL,														///< (location, Int SignalKind[, objectID]) a mark only the sender's allies are shown, on that object when there is one (fork)
 		MSG_CHEAT,																	///< (Int CheatKind, Int amount) a console cheat, refused in a network game (fork)
 		MSG_QUEUE_NEXT_ORDER,												///< (Int OrderQueueMode) the order right after this one is a shift-queued one (fork)
 		MSG_CLEAR_RALLY_POINT,											///< (objectID) the building forgets its rally point (fork)
@@ -703,7 +703,7 @@ public:
 		MSG_DO_AUTO_GARRISON,												///< Every selected soldier looks for a free seat around where he stands (fork)
 		MSG_DO_AUTO_REPAIR,													///< Every selected unit goes to its own nearest building that mends it (fork)
 		MSG_QUEUE_UNIT_FOR_GROUP,										///< (Int template ID, Int squad 0-9 or -1[, ObjectID factory]) the logic picks a factory, and the unit joins that hotkey squad when it comes out; -1 is no squad, the command bar's unit tabs; a factory (squad -1 only) is the sidebar picker's own pick, dropped if it cannot take the unit (fork)
-		MSG_DO_AIRLIFT_ORDER,												///< (Int special power ID, location, objectID source, then Int template ID, Int count pairs) an airlift power's load, picked in its panel (fork)
+		MSG_RETIRED_AIRLIFT_ORDER,									///< an airlift power's load (fork, removed): nothing handles it, the slot is kept so the messages after it keep their numbers in replays
 		MSG_DIRECTSTRIKE_ORDER,													///< (Int DirectStrikeOrderKind, then its integers: template ID, slot x, slot y to place a unit on the sender's plot) a Direct Strike purchase, the buy panel's and the bot's (fork)
 
 		MSG_BEGIN_DEBUG_NETWORK_MESSAGES = 1900,		///< network messages that exist only in debug/internal builds. all grouped separately.

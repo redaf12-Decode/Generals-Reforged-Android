@@ -25,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
+import com.ports.zerohourreforged.CameraLimits
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.online.GameServer
 import com.ports.zerohourreforged.online.NetworkKind
@@ -38,6 +39,8 @@ import com.ports.zerohourreforged.ui.navigation.LauncherDestination
 import com.ports.zerohourreforged.ui.theme.AppearanceMode
 import com.ports.zerohourreforged.ui.theme.ZeroHourTheme
 import com.ports.zerohourreforged.ui.theme.spacing
+import com.ports.zerohourreforged.update.UpdateManifest
+import com.ports.zerohourreforged.update.UpdateUiState
 
 /**
  * Design-time samples of every launcher state.
@@ -93,6 +96,42 @@ private fun LauncherReadyPreview() {
         )
     }
 }
+
+@Preview(showBackground = true, heightDp = 1000)
+@Composable
+private fun LauncherUpdateAvailablePreview() {
+    ZeroHourTheme {
+        LauncherScreen(
+            state = LauncherUiState(
+                status = LauncherStatus.READY,
+                headline = "Ready: \"Zero Hour\".",
+                folderName = "Zero Hour",
+                enginePath = "/storage/emulated/0/Games/ZeroHour",
+                canLaunch = true,
+                canClear = true,
+                logsAvailable = true,
+            ),
+            onSelectFolder = {},
+            onLaunchGame = {},
+            onClearFolder = {},
+            onShowRequirements = {},
+            onAppearanceChange = { _, _, _, _ -> },
+            update = UpdateUiState(manifest = SampleRelease),
+            onUpdateDownload = {},
+        )
+    }
+}
+
+/** A release shaped like the published file, so the preview shows the card a player would see. */
+private val SampleRelease = UpdateManifest(
+    versionCode = 10566,
+    versionName = "V1.3",
+    apkUrl = "https://example.org/Generals.apk",
+    sha256 = "",
+    notes = "Online lobbies are back, lobby chat is fixed, and the launcher offers the download " +
+        "for the newest build.",
+    notesAr = "غرف الأونلاين رجعت، ودردشة اللوبي تم إصلاحها.",
+)
 
 @Preview(showBackground = true, heightDp = 900)
 @Composable
@@ -291,6 +330,10 @@ private fun LauncherGraphicsPreview() {
                     onBackendChange = {},
                     resolution = "1280x720",
                     onResolutionChange = {},
+                    cameraZoomOut = 150,
+                    onCameraZoomOutChange = {},
+                    cameraZoomIn = CameraLimits.DEFAULT,
+                    onCameraZoomInChange = {},
                     results = mapOf(
                         GraphicsBackendValue.VULKAN to "PASS\nbackend: vulkan\ndevice: Adreno\n" +
                             "draws recorded: 5\npresent: ok\n",

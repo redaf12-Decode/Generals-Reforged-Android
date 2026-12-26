@@ -105,7 +105,6 @@
 		{ "SpecialPowerShortcutButtonCount",INI::parseInt,												NULL, offsetof( PlayerTemplate, m_specialPowerShortcutButtonCount ) },
 		{ "IsObserver",								INI::parseBool,																	NULL, offsetof( PlayerTemplate, m_observer ) },
     { "OldFaction",               INI::parseBool,                                 NULL, offsetof( PlayerTemplate, m_oldFaction ) },
-		{ "RandomExcluded",						INI::parseBool,																	NULL, offsetof( PlayerTemplate, m_randomExcluded ) },
 		{ "IntrinsicSciencePurchasePoints",				INI::parseInt,												NULL, offsetof( PlayerTemplate, m_intrinsicSPP ) },
 		{ "ScoreScreenImage",					INI::parseAsciiString,													NULL, offsetof( PlayerTemplate, m_scoreScreenImage ) },
 		{ "LoadScreenImage",					INI::parseAsciiString,													NULL, offsetof( PlayerTemplate, m_loadScreenImage ) },
@@ -215,10 +214,10 @@ AsciiString PlayerTemplate::getStartingUnit( Int i ) const
 //-----------------------------------------------------------------------------
 PlayerTemplate::PlayerTemplate() : 
 	m_nameKey(NAMEKEY_INVALID),
+	m_modIndex(-1),
 	m_observer(false),
 	m_playableSide(false),
   m_oldFaction(false),
-	m_randomExcluded(false),
 	m_intrinsicSPP(0),
 	m_specialPowerShortcutButtonCount(0)
 {
@@ -322,9 +321,9 @@ void PlayerTemplateStore::update()
 }
 
 //-----------------------------------------------------------------------------
-/** A faction whose start building is not among the loaded objects cannot start a match: Turkiye's
-	* command center is an ObjectReskin of America's, skipped when the data has none, and the match
-	* stopped at frame 0 placing it.  The name is emptied, as Civilian's and Observer's are, and every
+/** A faction whose start building is not among the loaded objects cannot start a match: an
+	* ObjectReskin is skipped when the data has no source for it, and the match stopped at frame 0
+	* placing it.  The name is emptied, as Civilian's and Observer's are, and every
 	* faction list and the Random draw already leave those out.  A missing start unit is dropped the
 	* same way.  The data alone decides it, so every machine with the same files agrees. */
 //-----------------------------------------------------------------------------
@@ -358,7 +357,7 @@ Int PlayerTemplateStore::getTemplateNumByName(AsciiString name) const
 		if (m_playerTemplates[num].getName().compareNoCase(name.str()) == 0)
 			return num;
 	}
-	// a query: -side and the challenge menu ask with names the data may not have
+	// a query: -side and the challenge menu ask with names a mod's data may not have
 	return -1;
 }
 
@@ -415,7 +414,8 @@ const PlayerTemplate* PlayerTemplateStore::findPlayerTemplate(NameKeyType nameke
 		if ((*it).getNameKey() == namekey)
 			return &(*it);
 	}
-	return NULL;
+	NameKeyType retailKey;
+	return TheModNamespace.findRetailKey(namekey, MODNAME_PLAYERTEMPLATE, &retailKey) ? findPlayerTemplate(retailKey) : NULL;
 }
 
 //-----------------------------------------------------------------------------
@@ -483,6 +483,7 @@ void PlayerTemplateStore::getAllSideStrings(AsciiStringList *outStringList)
 		PlayerTemplate npt;
 		ini->initFromINI( &npt, npt.getFieldParse() );
 		npt.setNameKey(namekey);
+		npt.setModIndex(TheModNamespace.getActive());
 		ThePlayerTemplateStore->m_playerTemplates.push_back(npt);
 	}
 

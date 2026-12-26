@@ -19,6 +19,7 @@
 // The device's frame on SDL3 GPU (decision 7, phase A3a).  See SdlGpuFrame.h.
 
 #include "SdlGpuFrame.h"
+#include "Common/FramePacer.h"             // the present's block, so the cap does not wait on top of VSync
 #include "SdlGpuDepthFormat.h"
 #include "SdlPresentMode.h"
 #include "sdl3shadercompile.h"
@@ -33,6 +34,7 @@
 // Stage 3's evidence goes to the same Android tag as the rest of the start, and to stderr on a
 // desktop harness (where ctest reads it).
 #if defined(ZH_PLATFORM_ANDROID)
+#include <jni.h>
 #include <android/log.h>
 #define ZHF_LOG(...) __android_log_print(ANDROID_LOG_INFO, "GeneralsAndroid", __VA_ARGS__)
 #define ZHF_ERR(...) __android_log_print(ANDROID_LOG_ERROR, "GeneralsAndroid", __VA_ARGS__)
@@ -63,13 +65,6 @@ std::map<SdlGpuFrame *, FrameOwnerHooks> NativeOwnerHooks;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __ANDROID__
-#include <jni.h>
-#include <atomic>
-#include <chrono>
-#include <condition_variable>
-#include <mutex>
-#endif
 
 // The back buffer's format.  D3D9's X8R8G8B8 and A8R8G8B8 are these bytes in this order.
 static const SDL_GPUTextureFormat BACK_BUFFER_FORMAT = SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM;
@@ -173,12 +168,11 @@ SdlGpuFrame::SdlGpuFrame() :
 	NextTickNs(0),
 	GpuDevice(NULL),
 	Window(NULL),
-	WindowClaimed(false),
+ WindowClaimed(false),
 	VSync(true),
 	PresentationKnown(true),
 	BackBuffer(NULL),
 	DepthStencil(NULL),
-	FrontCopy(NULL),
 	DepthFormat(SDL_GPU_TEXTUREFORMAT_INVALID),
 	BackWidth(0),
 	BackHeight(0),
@@ -356,9 +350,7 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 		}
 		ZHF_LOG("STARTUP stage=GPU_WINDOW_CLAIM result=ok swapchain_format=%d\n",
 			(int)SDL_GetGPUSwapchainTextureFormat(frame->GpuDevice, frame->Window));
-	}
-	frame->WindowClaimed = frame->Window != NULL;
-	if (frame->WindowClaimed) {
+		frame->WindowClaimed = true;
 		s_windowFrame = frame;
 	}
 	const SdlGpuDepthFormat depth = Sdl_Select_Depth_Format(
@@ -383,11 +375,49 @@ SdlGpuFrame * SdlGpuFrame::Create(RenderWindow window, unsigned int width, unsig
 	return frame;
 }
 
+bool SdlGpuFrame::Configure_Presentation(bool vsync)
+{
+	if (Window == NULL)
+		return true;
+	if (!WindowClaimed) {
+		// In the background: kept as wanted, and applied by Hold_Window when the window is claimed again.
+		VSync = vsync;
+		PresentationKnown = true;
+		return true;
+	}
+	const bool immediate_supported = !vsync
+		&& SDL_WindowSupportsGPUPresentMode(GpuDevice, Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
+	const SDL_GPUPresentMode mode = Sdl_Choose_Present_Mode(vsync, immediate_supported);
+	const bool selected_vsync = mode == SDL_GPU_PRESENTMODE_VSYNC;
+	if (PresentationKnown && VSync == selected_vsync)
+		return true;
+	PresentationKnown = false;
+	SDL_GPUPresentMode applied = mode;
+	if (!Sdl_Apply_Present_Mode(mode, [this](SDL_GPUPresentMode candidate) {
+		return SDL_SetGPUSwapchainParameters(GpuDevice, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, candidate);
+	}, applied)) {
+		ZHF_ERR("SdlGpuFrame: cannot set the swapchain's presentation mode: %s\n", SDL_GetError());
+		return false;
+	}
+	VSync = applied == SDL_GPU_PRESENTMODE_VSYNC;
+	PresentationKnown = true;
+	{
+		char detail[64];
+		snprintf(detail, sizeof(detail), "present_mode=%d (%s)", (int)applied, VSync ? "vsync" : "immediate");
+		ZHF_STAGE("SWAPCHAIN", "ok", detail);
+	}
+	ZHF_LOG("STARTUP stage=SWAPCHAIN result=ok present_mode=%d (%s)\n", (int)applied,
+		VSync ? "vsync" : "immediate");
+	if (applied != mode)
+		fprintf(stderr, "SdlGpuFrame: immediate presentation unavailable; restored VSync\n");
+	return true;
+}
+
 void SdlGpuFrame::Set_Window_Suspended(bool suspended)
 {
 	s_windowSuspended = suspended;
 	if (suspended && s_windowFrame != NULL) {
-		s_windowFrame->Hold_Window();	// now: the surface may already be on its way out
+		s_windowFrame->Hold_Window();   // now: the surface may already be on its way out
 	}
 }
 
@@ -435,50 +465,12 @@ bool SdlGpuFrame::Hold_Window()
 	return true;
 }
 
-bool SdlGpuFrame::Configure_Presentation(bool vsync)
-{
-	if (Window == NULL)
-		return true;
-	if (!WindowClaimed) {
-		// In the background: kept as wanted, and applied by Hold_Window when the window is claimed again.
-		VSync = vsync;
-		PresentationKnown = true;
-		return true;
-	}
-	const bool immediate_supported = !vsync
-		&& SDL_WindowSupportsGPUPresentMode(GpuDevice, Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
-	const SDL_GPUPresentMode mode = Sdl_Choose_Present_Mode(vsync, immediate_supported);
-	const bool selected_vsync = mode == SDL_GPU_PRESENTMODE_VSYNC;
-	if (PresentationKnown && VSync == selected_vsync)
-		return true;
-	PresentationKnown = false;
-	SDL_GPUPresentMode applied = mode;
-	if (!Sdl_Apply_Present_Mode(mode, [this](SDL_GPUPresentMode candidate) {
-		return SDL_SetGPUSwapchainParameters(GpuDevice, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, candidate);
-	}, applied)) {
-		ZHF_ERR("SdlGpuFrame: cannot set the swapchain's presentation mode: %s\n", SDL_GetError());
-		return false;
-	}
-	VSync = applied == SDL_GPU_PRESENTMODE_VSYNC;
-	PresentationKnown = true;
-	{
-		char detail[64];
-		snprintf(detail, sizeof(detail), "present_mode=%d (%s)", (int)applied, VSync ? "vsync" : "immediate");
-		ZHF_STAGE("SWAPCHAIN", "ok", detail);
-	}
-	ZHF_LOG("STARTUP stage=SWAPCHAIN result=ok present_mode=%d (%s)\n", (int)applied,
-		VSync ? "vsync" : "immediate");
-	if (applied != mode)
-		fprintf(stderr, "SdlGpuFrame: immediate presentation unavailable; restored VSync\n");
-	return true;
-}
-
 SdlGpuFrame::~SdlGpuFrame()
 {
+        if (s_windowFrame == this) {
+                s_windowFrame = NULL;
+        }
 	Release_Owner_Hooks_For_Teardown();
-	if (s_windowFrame == this) {
-		s_windowFrame = NULL;
-	}
 	if (GpuDevice == NULL) {
 		return;
 	}
@@ -532,20 +524,17 @@ bool SdlGpuFrame::Create_Targets(unsigned int width, unsigned int height)
 	info.num_levels = 1;
 	info.sample_count = SDL_GPU_SAMPLECOUNT_1;
 	SDL_GPUTexture *back = SDL_CreateGPUTexture(GpuDevice, &info);
-	SDL_GPUTexture *front = SDL_CreateGPUTexture(GpuDevice, &info);
 	info.format = (SDL_GPUTextureFormat)DepthFormat;
 	info.usage = Depth_Usage();
 	SDL_GPUTexture *depth = SDL_CreateGPUTexture(GpuDevice, &info);
-	if (!back || !front || !depth) {
+	if (!back || !depth) {
 		if (back) SDL_ReleaseGPUTexture(GpuDevice, back);
-		if (front) SDL_ReleaseGPUTexture(GpuDevice, front);
 		if (depth) SDL_ReleaseGPUTexture(GpuDevice, depth);
 		return false;
 	}
 	// Keep the old attachments, scratch depths and snapshots until every replacement exists.
 	Release_Targets();
 	BackBuffer = back;
-	FrontCopy = front;
 	DepthStencil = depth;
 	BackWidth = width;
 	SceneGeneration = next_scene_generation();
@@ -564,11 +553,9 @@ void SdlGpuFrame::Release_Targets()
 	ScratchDepths.clear();
 	if (BackBuffer != NULL) SDL_ReleaseGPUTexture(GpuDevice, BackBuffer);
 	if (DepthStencil != NULL) SDL_ReleaseGPUTexture(GpuDevice, DepthStencil);
-	if (FrontCopy != NULL) SDL_ReleaseGPUTexture(GpuDevice, FrontCopy);
 	if (DisplayTexture != NULL) SDL_ReleaseGPUTexture(GpuDevice, DisplayTexture);
 	BackBuffer = NULL;
 	DepthStencil = NULL;
-	FrontCopy = NULL;
 	DisplayTexture = NULL;		// made again at the new size by the next offscreen Present
 }
 
@@ -1372,23 +1359,6 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
 	return true;
 }
 
-// The back buffer into the front copy, after the batch and before the picture goes out.
-bool SdlGpuFrame::Copy_To_Front(SDL_GPUCommandBuffer * commands)
-{
-	SDL_GPUBlitInfo blit;
-	SDL_zero(blit);
-	blit.source.texture = BackBuffer;
-	blit.source.w = BackWidth;
-	blit.source.h = BackHeight;
-	blit.destination.texture = FrontCopy;
-	blit.destination.w = BackWidth;
-	blit.destination.h = BackHeight;
-	blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
-	blit.filter = SDL_GPU_FILTER_NEAREST;
-	SDL_BlitGPUTexture(commands, &blit);
-	return true;
-}
-
 bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 {
 	Refresh_Water_Snapshots();
@@ -1398,10 +1368,11 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		Finish_Ramp_Upload(false);
 		return false;
 	}
-	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
+	bool ok = Record_Batch(commands);
 	if (Window != NULL && !Hold_Window()) {
-		// Android's background: no surface, so nothing to acquire.  The frame still runs, a network match's
-		// logic with it.
+		// Android's background: no surface, so nothing to acquire.  The frame still runs, a
+		// network match's logic with it.
+		FramePacer_NoteNoPresent();
 		++NotShown;
 		++NotShownTotal;
 	} else if (Window != NULL) {
@@ -1417,7 +1388,8 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		// No texture (a minimised window) is not a failure: there is nothing to show this frame.
 		const Uint64 acquire_start = SDL_GetTicksNS();
 		const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, Window, &swapchain, &width, &height);
-		AcquireMs += (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
+		const double acquire_ms = (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
+		AcquireMs += acquire_ms;
 		if (acquired && swapchain != NULL) {
 			if (SwapchainLostLogged) {
 				ZHF_LOG("SdlGpuFrame: swapchain restored\n");
@@ -1432,9 +1404,13 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 			}
 			ok = Present_Into(commands, swapchain, width, height, SDL_GetGPUSwapchainTextureFormat(GpuDevice, Window), ramp)
 				&& ok;
+			// The wait above is this backend's present block: with VSYNC it is the display's, and it is what
+			// tells the engine's pacer not to wait on top of it (Common/FramePacer.h).
+			FramePacer_NotePresent(acquire_ms);
 		} else {
 			// Nothing reaches the display and nothing waits for vsync, so this frame's time is not the
 			// display's pacing: the timing report says how many there were.
+			FramePacer_NoteNoPresent();
 			++NotShown;
 			++NotShownTotal;
 			if (!SwapchainLostLogged) {
@@ -1463,6 +1439,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		}
 		const bool submitted = Submit_Offscreen(commands);
 		const bool presented = submitted && ok && DisplayTexture != NULL;
+		FramePacer_NoteNoPresent();	// an offscreen frame is not paced by a display
 		Finish_Ramp_Upload(presented);
 		End_Batch();
 		return presented;
@@ -1500,7 +1477,7 @@ bool SdlGpuFrame::Present_To(SDL_GPUTexture * target, unsigned int width, unsign
 		Finish_Ramp_Upload(false);
 		return false;
 	}
-	bool ok = Record_Batch(commands) && Copy_To_Front(commands);
+	bool ok = Record_Batch(commands);
 	ok = Present_Into(commands, target, width, height, BACK_BUFFER_FORMAT, ramp) && ok;
 	const bool submitted = Submit(commands);
 	Finish_Ramp_Upload(submitted && ok);

@@ -48,6 +48,7 @@
 #include "Common/XferCRC.h"
 
 #include "GameClient/ControlBar.h"
+#include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/InGameUI.h"
 
@@ -744,6 +745,7 @@ AIStateMachine::AIStateMachine( Object *obj, AsciiString name ) : StateMachine( 
 	defineState( AI_DEAD,												newInstance(AIDeadState)( this ), AI_IDLE, AI_IDLE );
 	defineState( AI_DOCK,												newInstance(AIDockState)( this ), AI_IDLE, AI_IDLE );
 	defineState( AI_ENTER,											newInstance(AIEnterState)( this ), AI_IDLE, AI_IDLE );
+	defineState( AI_FETCH_PASSENGER,						newInstance(AIFetchPassengerState)( this ), AI_IDLE, AI_IDLE );
 	defineState( AI_EXIT,												newInstance(AIExitState)( this ), AI_IDLE, AI_IDLE );
 	defineState( AI_EXIT_INSTANTLY,							newInstance(AIExitInstantlyState)( this ), AI_IDLE, AI_IDLE );
 	defineState( AI_GUARD,											newInstance(AIGuardState)( this ), AI_IDLE, AI_IDLE );
@@ -1046,7 +1048,7 @@ void AIStateMachine::setGoalWaypoint( const Waypoint *way )
 /**
  * Return the current goal waypoint
  */
-const Waypoint *AIStateMachine::getGoalWaypoint()
+const Waypoint *AIStateMachine::getGoalWaypoint() const
 {
 	return m_goalWaypoint;
 }
@@ -1848,6 +1850,33 @@ void AIInternalMoveToState::onExit( StateExitType status )
 			}
 		}
 	}
+}
+
+//----------------------------------------------------------------------------------------------------------
+Bool AIInternalMoveToState::isRouteUnderway() const
+{
+	const Object *obj = getMachineOwner();
+	const AIUpdateInterface *ai = obj->getAI();
+	const Coord3D *pos = obj->getPosition();
+	const Int framesBlocked = ai->getNumFramesBlocked();
+
+	if (m_waitingForPath || ai->isBlockedAndStuck() || framesBlocked > 2*LOGICFRAMES_PER_GAME_SECOND
+		|| !isSamePosition(pos, &m_pathGoalPosition, &m_goalPosition))
+		return FALSE;
+
+	// a cliff is climbed
+	const PathfindCell *cell = TheAI->pathfinder()->getCell(obj->getLayer(), REAL_TO_INT(pos->x / PATHFIND_CELL_SIZE), REAL_TO_INT(pos->y / PATHFIND_CELL_SIZE));
+	if (cell == NULL || cell->getType() != PathfindCell::CELL_CLEAR)
+		return FALSE;
+
+	// these flags are written by logic alone, so every machine reads the same ones
+	const Drawable *drawable = obj->getDrawable();
+	if (drawable == NULL)
+		return TRUE;
+	const ModelConditionFlags &shown = drawable->getModelConditionFlags();
+	if (framesBlocked > LOGICFRAMES_PER_GAME_SECOND/4)
+		return !shown.test(MODELCONDITION_MOVING);
+	return shown.test(MODELCONDITION_MOVING) && !shown.test(MODELCONDITION_CLIMBING) && !shown.test(MODELCONDITION_RAPPELLING);
 }
 
 /**
@@ -3766,11 +3795,32 @@ AIAttackMoveToState::~AIAttackMoveToState()
 //----------------------------------------------------------------------------------------------------------
 /** For the mood searches run ahead (LOGIC-PARALLEL.md, P2): a temporary state runs instead of the
 	* attack move, and an attack move busy with a fight does not scan. */
-Bool AIStateMachine::attackMoveScansThisFrame( UnsignedInt now )
+AttackMoveScan AIStateMachine::getAttackMoveScan( UnsignedInt now )
 {
 	if (m_temporaryState != NULL || getCurrentStateID() != AI_ATTACK_MOVE_TO)
+		return ATTACK_MOVE_NO_SCAN;
+	AIAttackMoveToState *attackMove = static_cast<AIAttackMoveToState *>(internalGetState( AI_ATTACK_MOVE_TO ));
+	if (!attackMove->scansThisFrame( now ))
+		return ATTACK_MOVE_NO_SCAN;
+	return attackMove->scansOnlyInReach( now ) ? ATTACK_MOVE_SCANS_IN_REACH : ATTACK_MOVE_SCANS_ROUND;
+}
+
+//----------------------------------------------------------------------------------------------------------
+Bool AIStateMachine::marchesOnThisFrame( UnsignedInt now )
+{
+	if (m_temporaryState != NULL || getGoalObject() != NULL)
 		return FALSE;
-	return static_cast<const AIAttackMoveToState *>(internalGetState( AI_ATTACK_MOVE_TO ))->scansThisFrame( now );
+
+	const StateID current = getCurrentStateID();
+	if (current == AI_ATTACK_MOVE_TO)
+	{
+		const AIAttackMoveToState *attackMove = static_cast<const AIAttackMoveToState *>(internalGetState( AI_ATTACK_MOVE_TO ));
+		return attackMove->onlyMovesThisFrame( now ) && attackMove->isRouteUnderway();
+	}
+	// an aggressive mood turns a move into an attack move (AIMoveToState::update)
+	return current == AI_MOVE_TO
+		&& (getOwner()->getAI()->getMoodMatrixActionAdjustment( MM_Action_Move ) & MAA_Action_To_AttackMove) == 0
+		&& static_cast<const AIMoveToState *>(internalGetState( AI_MOVE_TO ))->isRouteUnderway();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -4026,25 +4076,6 @@ void AIAttackMoveToState::clearUntouchables( void )
 {
 	for (Int i = 0; i < ATTACK_MOVE_UNTOUCHABLE_SLOTS; ++i)
 		m_untouchableIDs[i] = INVALID_ID;
-}
-
-//----------------------------------------------------------------------------------------------------------
-/**
- * Turkiye's talent 8A, the Firtina firing on the move.  A gun that has to stop to shoot spends an
- * attack move parked behind the army, so a unit with FIRES_ON_THE_MOVE (StatusBitsUpgrade on the card)
- * whose current weapon sits on a turret never stops for a fight here: the move runs on, and the turret
- * takes whatever is in reach on its own clock, the way it does on a plain move (TurretAI's idle and hold
- * states, friend_checkForIdleMoodTarget).  Nothing out of reach is chased.  Ground units only; an
- * aircraft keeps its passes.  Read every time, never kept: the bit comes and goes with the card and the
- * weapon with a weapon set.
- */
-Bool AIAttackMoveToState::firesOnTheMove() const
-{
-	const Object *owner = getMachineOwner();
-	if (!owner->testStatus(OBJECT_STATUS_FIRES_ON_THE_MOVE) || owner->isUsingAirborneLocomotor())
-		return FALSE;
-	const AIUpdateInterface *ai = owner->getAI();
-	return ai != NULL && ai->getWhichTurretForCurWeapon() != TURRET_INVALID;
 }
 
 void AIAttackMoveToState::startEngaging( Object *victim, Bool allowChase )
@@ -4371,23 +4402,60 @@ void AIAttackMoveToState::requireProgressTowardGoal( void )
 
 //----------------------------------------------------------------------------------------------------------
 /**
- * True unless a broken leash left us owing the attack move some progress toward its goal.
+ * Did a broken leash leave us owing the attack move some progress toward its goal?
  */
-Bool AIAttackMoveToState::mayEngageYet( void )
+Bool AIAttackMoveToState::owesProgressTowardGoal( void ) const
 {
 	if (m_reengageGoalDistSqr <= 0.0f)
-		return TRUE;
-
-	Object *owner = getMachineOwner();
-	Real dx = owner->getPosition()->x - m_goalPosition.x;
-	Real dy = owner->getPosition()->y - m_goalPosition.y;
-	if ((dx*dx + dy*dy) > m_reengageGoalDistSqr)
 		return FALSE;
 
-	m_reengageGoalDistSqr = 0.0f;		// paid up
-	return TRUE;
+	const Object *owner = getMachineOwner();
+	Real dx = owner->getPosition()->x - m_goalPosition.x;
+	Real dy = owner->getPosition()->y - m_goalPosition.y;
+	return (dx*dx + dy*dy) > m_reengageGoalDistSqr;
 }
 
+//----------------------------------------------------------------------------------------------------------
+/**
+ * Whoever is shooting us, when this frame's scan may turn on them.
+ */
+Object *AIAttackMoveToState::findShooterToTurnOn( Bool owesProgress, UnsignedInt now )
+{
+	Object *shooter = findRetaliationTarget();
+	if (shooter == NULL || !AIAttackMove_mayTakeTarget( canHitFromHere(shooter), shooter->getID() == m_victimID,
+																											owesProgress, now, m_frameToApproachOn ))
+		return NULL;
+	return shooter;
+}
+
+//----------------------------------------------------------------------------------------------------------
+/**
+ * Will this frame's scan look no further than the weapon reaches (see update)?  For a job: it only reads.
+ */
+Bool AIAttackMoveToState::scansOnlyInReach( UnsignedInt now )
+{
+	Weapon::StatusPeek peek;
+	const Bool owesProgress = owesProgressTowardGoal();
+	return !AIAttackMove_mayTakeTarget( FALSE, FALSE, owesProgress, now, m_frameToApproachOn )
+		|| findShooterToTurnOn( owesProgress, now ) != NULL;
+}
+
+//----------------------------------------------------------------------------------------------------------
+/** For a job: no fight is on, and this frame's scan is not due or has met nobody already. */
+Bool AIAttackMoveToState::onlyMovesThisFrame( UnsignedInt now ) const
+{
+	return m_frameToSleepUntil < now && m_attackMoveMachine->isInIdleState()
+		&& (now < m_frameToScanOn || getMachineOwner()->getAI()->foundNobodyAhead());
+}
+
+//----------------------------------------------------------------------------------------------------------
+/** The next frame of this unit's own turn to scan.  Soldiers all look on the frame of their order, and
+	* counting on from that look had six thousand of them search together every sixth frame of the march. */
+static UnsignedInt nextAttackMoveScan( const Object *owner, UnsignedInt now )
+{
+	const UnsignedInt rate = ATTACK_MOVE_SCAN_RATE;
+	return now + rate - (now + (UnsignedInt)owner->getID()) % rate;
+}
 
 //----------------------------------------------------------------------------------------------------------
 StateReturnType AIAttackMoveToState::update()
@@ -4408,16 +4476,7 @@ StateReturnType AIAttackMoveToState::update()
 
 	if (!m_attackMoveMachine->isInIdleState())
 	{
-		if (m_isEngaging && firesOnTheMove())
-		{
-
-			// the card came in mid-fight: break it off and drive on, the turret takes it from here
-			m_attackMoveMachine->setState( AI_IDLE );
-			stopEngaging();
-			ai->friend_setLastCommandSource(m_commandSrc);
-			shouldRepathThisFrame = true;
-		}
-		else if (hasLeftTheLeash())
+		if (hasLeftTheLeash())
 		{
 
 			// the victim is walking us off the attack move - let it go and get back on the path.
@@ -4445,10 +4504,9 @@ StateReturnType AIAttackMoveToState::update()
 			// Something is shooting us while we are busy with somebody else: turn on it instead,
 			// unless the one we are on is in reach and nearly dead (see aiTargetTier).
 			// On our own scan clock, so a fight cannot be restarted every frame by splash damage.
-			// A gun that fires on the move turns on nobody, not even from a crate pickup.
 			//
 			UnsignedInt now = TheGameLogic->getFrame();
-			if (now >= m_frameToScanOn && !firesOnTheMove())
+			if (now >= m_frameToScanOn)
 			{
 				Object *shooter = findRetaliationTarget();
 				Object *victim = TheGameLogic->findObjectByID(m_victimID);
@@ -4457,7 +4515,7 @@ StateReturnType AIAttackMoveToState::update()
 				if (shooter)
 				{
 					stopEngaging();
-					m_frameToScanOn = now + ATTACK_MOVE_SCAN_RATE;
+					m_frameToScanOn = nextAttackMoveScan(owner, now);
 					startEngaging(shooter, TRUE);
 					return STATE_CONTINUE;
 				}
@@ -4469,14 +4527,15 @@ StateReturnType AIAttackMoveToState::update()
 			// fights the approach for the locomotor and strobes the walk animation.)
 			m_attackMoveMachine->updateStateMachine();
 
-			// if the machine is now idling, then we need to attempt to get a new target
+			// If the machine is now idling, the next frame looks for a new target and drives on without one.
+			// Not this frame: its searches ran ahead together while we still fought (AIUpdate_takeMoodSearch),
+			// and in a big battle a hundred units a frame lost their victim and each searched on its own.
 			if (m_attackMoveMachine->isInIdleState()) {
 				stopEngaging();
-				shouldRepathThisFrame = true;
 				ai->friend_setLastCommandSource(m_commandSrc);
-			} else {
-				return STATE_CONTINUE;
+				m_frameToSleepUntil = std::max<UnsignedInt>( m_frameToSleepUntil, TheGameLogic->getFrame() + 1 );
 			}
+			return STATE_CONTINUE;
 		}
 	}
 
@@ -4492,11 +4551,15 @@ StateReturnType AIAttackMoveToState::update()
 			return STATE_CONTINUE;
 		}
 
-		// a gun that fires on the move takes no fight from here (see firesOnTheMove); scansThisFrame asks the same
 		UnsignedInt now = TheGameLogic->getFrame();
-		if (now >= m_frameToScanOn && !firesOnTheMove())
+		if (now >= m_frameToScanOn && ai->takeNobodyAhead())
 		{
-			m_frameToScanOn = now + ATTACK_MOVE_SCAN_RATE;
+			m_frameToScanOn = nextAttackMoveScan(owner, now);
+			m_reengageGoalDistSqr = 0.0f;		// only one who owes no progress looks all round
+		}
+		else if (now >= m_frameToScanOn)
+		{
+			m_frameToScanOn = nextAttackMoveScan(owner, now);
 			// Scan on our own clock rather than the unit's idle mood clock (seconds apart, long
 			// enough to drive right past an enemy), and take anything in vision range, not just what
 			// is already within weapon range - we stop and close with whatever we find.
@@ -4505,17 +4568,14 @@ StateReturnType AIAttackMoveToState::update()
 			// The scan itself never stops: what a dud fight or a broken leash suspends is the
 			// approach, so the unit still shoots anything it can already reach.  See
 			// AIAttackMove_mayTakeTarget.
-			Bool owesProgress = !mayEngageYet();
+			const Bool owesProgress = owesProgressTowardGoal();
+			if (!owesProgress)
+				m_reengageGoalDistSqr = 0.0f;		// paid up
 			// ...which is the same question asked of a target we would have to drive to.
 			Bool mayApproach = AIAttackMove_mayTakeTarget( FALSE, FALSE, owesProgress, now, m_frameToApproachOn );
 
 			// whoever is shooting us beats whatever the scan would have picked (usually the nearest)
-			Object* nextObjectToAttack = findRetaliationTarget();
-			if (nextObjectToAttack != NULL &&
-					!AIAttackMove_mayTakeTarget( canHitFromHere(nextObjectToAttack),
-																			 nextObjectToAttack->getID() == m_victimID,
-																			 owesProgress, now, m_frameToApproachOn ))
-				nextObjectToAttack = NULL;
+			Object* nextObjectToAttack = findShooterToTurnOn( owesProgress, now );
 
 			// While the approach is suspended the search is narrowed to what is already in range, so a
 			// distant high-threat target cannot crowd out the enemy standing next to us - and an empty
@@ -7831,6 +7891,57 @@ StateReturnType AIEnterState::update()
 	}
 
 	return code;
+}
+
+//----------------------------------------------------------------------------------------------------------
+//----------------------------------------------------------------------------------------------------------
+//----------------------------------------------------------------------------------------------------------
+
+/** How much ground a fetched passenger may still have to cover between the two hulls: two cells, about what
+		the nearest free cell leaves between him and a transport that has driven right up to him. */
+static const Real FETCH_REACH = 2.0f * PATHFIND_CELL_SIZE_F;
+
+//----------------------------------------------------------------------------------------------------------
+Bool AIFetchPassengerState::isBeside( const Object *transport, const Object *passenger )
+{
+	if( transport->isKindOf( KINDOF_AIRCRAFT ) && transport->isAirborneTarget() )
+		return FALSE;
+	return ThePartitionManager->getDistanceSquared( transport, passenger, FROM_BOUNDINGSPHERE_2D ) <= sqr( FETCH_REACH );
+}
+
+//----------------------------------------------------------------------------------------------------------
+StateReturnType AIFetchPassengerState::onEnter()
+{
+	const Object *passenger = getMachineGoalObject();
+	if( passenger == NULL )
+		return STATE_FAILURE;
+
+	setAdjustsDestination( true );
+	m_goalPosition = *passenger->getPosition();
+	return AIInternalMoveToState::onEnter();
+}
+
+//----------------------------------------------------------------------------------------------------------
+StateReturnType AIFetchPassengerState::update()
+{
+	Object *transport = getMachineOwner();
+	Object *passenger = getMachineGoalObject();
+	const CommandSourceType cmdSource = transport->getAI()->getLastCommandSource();
+	// killed, captured, picked up by something else, or the last seat went to another on the way
+	if( passenger == NULL || passenger->isEffectivelyDead() || passenger->isContained()
+			|| passenger->getControllingPlayer() != transport->getControllingPlayer()
+			|| !TheActionManager->canEnterObject( passenger, transport, cmdSource, CHECK_CAPACITY ) )
+		return STATE_FAILURE;
+
+	// he may be walking somewhere
+	m_goalPosition = *passenger->getPosition();
+	const StateReturnType driven = AIInternalMoveToState::update();
+	if( driven == STATE_FAILURE || ( driven == STATE_CONTINUE && !isBeside( transport, passenger ) ) )
+		return driven;
+
+	// a helicopter lands for him from here on: ChinookAIUpdate::update
+	passenger->getAI()->aiEnter( transport, cmdSource );
+	return STATE_SUCCESS;
 }
 
 //----------------------------------------------------------------------------------------------------------

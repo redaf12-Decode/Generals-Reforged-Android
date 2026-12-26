@@ -18,6 +18,7 @@
 
 package com.ports.zerohourreforged
 
+import android.os.Environment
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -33,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
 
 /**
  * The launcher's navigation, driven rather than inspected.
@@ -193,6 +195,35 @@ class LauncherNavigationTest {
         rule.onNodeWithText(string(resolutionLabel(chosen.id))).performClick()
         rule.runOnIdle {
             assertEquals(chosen.key(), GraphicsSettings.resolution(rule.activity))
+        }
+    }
+
+    @Test
+    fun choosingAResolutionAlsoWritesTheEngineOptionsFile() {
+        val shared = requireNotNull(Environment.getExternalStorageDirectory()) {
+            "the test needs external storage"
+        }
+        val root = AppStorage.userDataRoot(shared)
+        root.mkdirs()
+        val options = File(root, GameOptionsFile.FILE_NAME)
+        options.writeText("Gamma = 50\nResolution = 800 600\n")
+        try {
+            rule.onNodeWithText(string(R.string.nav_graphics)).performClick()
+            rule.onNodeWithText(string(R.string.graphics_resolution_field))
+                .performScrollTo()
+                .performClick()
+            val chosen = DisplayResolution.modes().first()
+            rule.onNodeWithText(string(resolutionLabel(chosen.id))).performClick()
+            rule.runOnIdle {
+                val text = options.readText()
+                assertTrue(
+                    "Options.ini must hold the chosen size, was: $text",
+                    text.contains("Resolution = ${chosen.width} ${chosen.height}"),
+                )
+                assertTrue("every other setting must survive", text.contains("Gamma = 50"))
+            }
+        } finally {
+            options.delete()
         }
     }
 

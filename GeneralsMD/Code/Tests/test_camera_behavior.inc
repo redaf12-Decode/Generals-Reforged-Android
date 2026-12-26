@@ -72,6 +72,7 @@ public:
 	void forceRedraw() {}
 	const Coord3D& get3DCameraPosition() const { return m_pos; }
 	WorldToScreenReturn worldToScreenTriReturn(const Coord3D*, ICoord2D*) { return WTS_INSIDE_FRUSTUM; }
+	Bool worldToScreenScaled(const Coord3D&, Coord2D*, Real*) { return FALSE; }
 	void screenToWorld(const ICoord2D*, Coord3D*) {}
 	Bool screenToTerrain(const ICoord2D*, Coord3D *world)
 	{ ++terrainPicks; *world = terrainPoint; return terrainHit; }
@@ -542,7 +543,6 @@ TEST(right_drag_pans_past_the_drag_tolerance_and_middle_drag_turns)
 	// no edge scrolling, so the pointer positions below mean only what the buttons make of them
 	f.global->m_windowed = TRUE;
 	f.global->m_edgeScrollInWindowedMode = FALSE;
-	f.global->m_snapCameraRotateTo45 = FALSE;
 	f.mouse.m_dragTolerance = 4;
 	const auto mouse = [&f](GameMessage::Type type, Int x, Int y)
 	{
@@ -581,32 +581,22 @@ TEST(right_drag_pans_past_the_drag_tolerance_and_middle_drag_turns)
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 350, 300);
 	CHECK(!f.camera.isMovingCamera());
 
-	// Shift flips the 45 degree steps for the drag: with them off, the held key lands it on an eighth,
-	// and with them on it turns freely.  0.1 off an eighth is no eighth, so each check can fail.
+	// Shift turns nothing into steps: the drag stays smooth.  0.1 off an eighth is no eighth, so each
+	// check can fail.
 	f.view.setAngle( 0.1f );
 	f.keyboard.modifiers(KEY_STATE_LSHIFT);
-	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
-	mouse(GameMessage::MSG_RAW_MOUSE_POSITION, 370, 300);
-	CHECK_NEAR(f.view.getAngle(), PI / 4.0f, 0.0001f);
-	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 370, 300);
-	f.global->m_snapCameraRotateTo45 = TRUE;
-	f.view.setAngle( 0.1f );
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
 	mouse(GameMessage::MSG_RAW_MOUSE_POSITION, 310, 300);
 	CHECK_NEAR(f.view.getAngle(), 0.2f, 0.0001f);
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 310, 300);
-	f.keyboard.modifiers(0);
-	f.global->m_snapCameraRotateTo45 = FALSE;
 
-	// Ctrl snaps the drag to the eighths with the box off (GitHub #292), and still does with the box
-	// on and Shift held, where Shift alone would have turned freely
+	// Ctrl snaps the drag to the eighths (GitHub #292), Shift beside it or not
 	f.view.setAngle( 0.1f );
 	f.keyboard.modifiers(KEY_STATE_LCONTROL);
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
 	mouse(GameMessage::MSG_RAW_MOUSE_POSITION, 370, 300);
 	CHECK_NEAR(f.view.getAngle(), PI / 4.0f, 0.0001f);
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 370, 300);
-	f.global->m_snapCameraRotateTo45 = TRUE;
 	f.keyboard.modifiers(KEY_STATE_LCONTROL | KEY_STATE_LSHIFT);
 	f.view.setAngle( 0.1f );
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
@@ -614,7 +604,6 @@ TEST(right_drag_pans_past_the_drag_tolerance_and_middle_drag_turns)
 	CHECK_NEAR(f.view.getAngle(), 0.0f, 0.0001f);
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP, 310, 300);
 	// let go of Ctrl and the next drag is free again
-	f.global->m_snapCameraRotateTo45 = FALSE;
 	f.keyboard.modifiers(0);
 	f.view.setAngle( 0.1f );
 	mouse(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN, 300, 300);
@@ -737,4 +726,45 @@ TEST(rotate_keys_start_and_end_the_turn_with_ctrl_held)
 
 	TheMessageStream = savedStream;
 	TheMetaMap = savedMap;
+}
+
+TEST(camera_input_is_locked_while_the_script_or_cinema_owns_it)
+{
+        CHECK(bootOnce());
+        CameraInputFixture f;
+        f.view.setHeightAboveGround(1000.0f);
+        f.view.setAngle(0.25f);
+        f.ui->enabled = FALSE;
+        const Real height = f.view.getHeightAboveGround();
+        const Real angle = f.view.getAngle();
+
+        // the wheel would zoom, and Alt+wheel would tilt
+        GameMessage *wheel = newInstance(GameMessage)(GameMessage::MSG_RAW_MOUSE_WHEEL);
+        const ICoord2D cursor = {320, 240};
+        wheel->appendPixelArgument(cursor);
+        wheel->appendRealArgument(1.0f);
+        f.camera.translateGameMessage(wheel);
+        wheel->deleteInstance();
+        CHECK_NEAR(f.view.getHeightAboveGround(), height, 0.00001f);
+        CHECK_NEAR(f.view.getAngle(), angle, 0.00001f);
+
+        // the middle button would reset the camera on a click
+        GameMessage *middle = newInstance(GameMessage)(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_DOWN);
+        middle->appendPixelArgument(cursor);
+        f.camera.translateGameMessage(middle);
+        middle->deleteInstance();
+        GameMessage *middleUp = newInstance(GameMessage)(GameMessage::MSG_RAW_MOUSE_MIDDLE_BUTTON_UP);
+        middleUp->appendPixelArgument(cursor);
+        f.camera.translateGameMessage(middleUp);
+        middleUp->deleteInstance();
+        CHECK_NEAR(f.view.getAngle(), angle, 0.00001f);
+
+        // an arrow key held through the start of the cinematic must not scroll
+        GameMessage *key = newInstance(GameMessage)(GameMessage::MSG_RAW_KEY_DOWN);
+        key->appendIntegerArgument(KEY_RIGHT);
+        key->appendIntegerArgument(KEY_STATE_DOWN);
+        f.camera.translateGameMessage(key);
+        key->deleteInstance();
+        CHECK(!f.ui->scrolling);
+        CHECK_EQ(f.view.samples, 0);
 }

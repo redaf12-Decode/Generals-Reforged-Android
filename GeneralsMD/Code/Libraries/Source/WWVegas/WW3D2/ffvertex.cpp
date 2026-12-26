@@ -18,6 +18,7 @@
 // Modified 2026 by İlyas Akın for the macOS/Linux port; see NOTICE.md and the git history.
 
 #include "ffvertex.h"
+#include "leafshader.h"
 #include "sdl3target.h"
 
 #include <stdio.h>
@@ -532,6 +533,9 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 	if (description.HemiAmbient && (!description.LightingEnabled || is_pretransformed(description.FVF))) {
 		return false;
 	}
+	if (description.Instanced && (target != VERTEX_SHADER_TARGET_D3D11 || is_pretransformed(description.FVF))) {
+		return false;
+	}
 
 	// A pre-transformed vertex has been through the transform, the lighting and the coordinate
 	// generation already: its position is in pixels, its colour is in the vertex, and D3D9 reads
@@ -653,6 +657,46 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 		}
 	}
 
+	if (description.TreeCanopy || description.LeafLighting) {
+		// Same profile as FoliagePlacement::TreeShade for the separate W3D model path.
+		body += "    float treeHeight = input.Position.z * ViewportInverse.y + ViewportInverse.x;\n"
+			"    float sky = smoothstep(0.12, 0.97, treeHeight);\n"
+			"    float warmth = ViewportInverse.z;\n";
+		if (description.LightCount && description.Lights[0].Type == FF_LIGHT_DIRECTIONAL) {
+			body += "    float treeSun = saturate(dot(view_normal, -normalize(Light0Direction.xyz)));\n";
+		} else {
+			body += "    float treeSun = sky;\n";
+		}
+		if (description.TreeCanopy) {
+			body += "    float3 treeTint = float3(0.92+0.08*sky+warmth, 0.94+0.06*sky, 1.03-0.05*sky-warmth);\n"
+				"    output.Diffuse.rgb *= treeTint * (0.58 + 0.35*sky + 0.10*treeSun);\n";
+		}
+		if (description.LeafLighting) {
+			// Model trees use separate frond meshes or a cutout crown over a
+			// long trunk. Fade from the lower trunk and anchor fronds at the stem.
+			// A mesh of many plants on a slope (the loading hill's) has no crown height and is told by its zero:
+			// its cards bend by their picture, each of which stands on the foot of an eighth of its sheet, and
+			// keep the light they have.
+			const bool cards = texture_coordinate_set_count(description.FVF) > 0;
+			body += "    bool planted = ViewportInverse.y == 0.0;\n"
+				"    float crown = planted ? 0.0 : smoothstep(.38,.80,treeHeight);\n"
+				"    float rim = smoothstep(.6,8.0,length(input.Position.xy));\n";
+			body += cards ? "    float bend = planted ? 1.0-frac(input.TexCoord0.y*8.0) : crown*rim;\n"
+				: "    float bend = crown*rim;\n";
+			body += "    float flex = ViewportInverse.w < 0.0 ? 0.0 : bend;\n"
+				"    float4 cluster = leaf_cluster(input.Position+warmth*310.0, ViewportInverse.w, abs(view_position.z), flex, .85);\n"
+				"    model_position.xyz += cluster.xyz;\n"
+				"    output.Diffuse.rgb *= 1.0 + float3(.21,.108,-.065)*cluster.w*crown;\n";
+			if (description.LightCount && description.Lights[0].Type == FF_LIGHT_DIRECTIONAL) {
+				body += "    float backlight = smoothstep(-1.0,1.0,-normalize(Light0Direction.xyz).z);\n"
+					"    float intensity = saturate(dot(Light0Diffuse.rgb,float3(.66,.66,.66)));\n"
+					"    output.Specular.a = crown*(.95-.36*treeSun)*(.10+.35*backlight)*intensity;\n";
+			} else {
+				body += "    output.Specular.a = crown*.14;\n";
+			}
+		}
+	}
+
 	// The sprite's half width, for the pixel half's fade; nothing else reads the specular alpha.
 	if (description.SoftParticle) {
 		body += "    output.Specular.a = input.TexCoord1.x;\n";
@@ -661,17 +705,21 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 	if (description.FogEnabled) {
 		// FogParameters carries the start, the end and the density; the mode picks which two of
 		// them are read.  D3D9's factor is the weight of the unfogged colour, so 1 is no fog.
+		// The distance is the eye's, as D3D9's range fog takes it (DX8Wrapper turns D3DRS_RANGEFOGENABLE
+		// on): W3D's camera looks down -Z, so the view z the fog used to read was never positive and
+		// left every pixel unfogged.
+		body += "    float fog_distance = length(view_position.xyz);\n";
 		switch (description.FogVertexMode) {
 		case FF_FOG_LINEAR:
-			body += "    output.Fog = saturate((FogParameters.y - view_position.z)"
+			body += "    output.Fog = saturate((FogParameters.y - fog_distance)"
 				" / max(FogParameters.y - FogParameters.x, 0.0001));\n";
 			break;
 		case FF_FOG_EXP:
-			body += "    output.Fog = saturate(exp(-FogParameters.z * view_position.z));\n";
+			body += "    output.Fog = saturate(exp(-FogParameters.z * fog_distance));\n";
 			break;
 		case FF_FOG_EXP2:
 			body += "    output.Fog = saturate(exp(-FogParameters.z * FogParameters.z"
-				" * view_position.z * view_position.z));\n";
+				" * fog_distance * fog_distance));\n";
 			break;
 		default:
 			return false;
@@ -716,14 +764,39 @@ bool VertexShader_Generate(const VertexPipelineDescription & description,
 		hlsl += "    float4 Specular : COLOR1;\n";
 	}
 	append_input_coordinate_sets(hlsl, coordinate_sets);
+	if (description.Instanced) {
+		for (unsigned row = 0; row < INSTANCE_ROWS; ++row) {
+			char line[64];
+			snprintf(line, sizeof(line), "    float4 InstanceRow%u : INSTANCE%u;\n", row, row);
+			hlsl += line;
+		}
+	}
 	hlsl +=
 		"};\n"
 		"\n";
 	append_output_structure(hlsl, for_d3d11);
+	// The body names the block's matrices; an instanced program points the names at its own rows.
+	if (description.Instanced) {
+		hlsl +=
+			"#define WorldViewProjection instance_world_view_projection\n"
+			"#define WorldView instance_world_view\n"
+			"#define NormalTransform instance_normal_transform\n"
+			"\n";
+	}
+	if (description.LeafLighting) hlsl += LeafVertexShader;
 	hlsl +=
 		"Output main(Input input)\n"
 		"{\n"
 		"    Output output;\n";
+	if (description.Instanced) {
+		hlsl +=
+			"    float4x4 instance_world_view_projection = float4x4(input.InstanceRow0, input.InstanceRow1,"
+			" input.InstanceRow2, input.InstanceRow3);\n"
+			"    float4x4 instance_world_view = transpose(float4x4(input.InstanceRow4, input.InstanceRow5,"
+			" input.InstanceRow6, float4(0.0, 0.0, 0.0, 1.0)));\n"
+			"    float4x4 instance_normal_transform = transpose(float4x4(input.InstanceRow7, input.InstanceRow8,"
+			" input.InstanceRow9, float4(0.0, 0.0, 0.0, 0.0)));\n";
+	}
 	hlsl += body;
 
 	// The stages that were not generated still have an output to fill, or the structure carries
@@ -799,5 +872,10 @@ std::string VertexShader_Key(const VertexPipelineDescription & description)
 	if (description.HemiAmbient) {
 		key += ":H";
 	}
+	if (description.Instanced) {
+		key += ":I";
+	}
+	if (description.TreeCanopy) key += ":TC";
+	if (description.LeafLighting) key += ":LF";
 	return key;
 }

@@ -35,6 +35,10 @@ namespace SdlTouch
 	/// One finger event. TRUE when this layer consumed it (the mouse path must not see it too).
 	Bool handleEvent( const SDL_Event &event );
 
+	/// Drops every finger it is tracking.  The activity pausing, resuming or being torn down does not
+	/// guarantee a cancel for each finger, and a remembered id must not outlive its finger.
+	void reset( void );
+
 	/// Once per frame, after the event queue has been drained: applies whatever camera motion the
 	/// drained events left behind. Doing it here, and only here, guarantees at most one
 	/// screenToTerrain projection per frame, always against a camera transform consistent for both

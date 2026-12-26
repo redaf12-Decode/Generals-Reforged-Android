@@ -45,6 +45,8 @@
 #include "Common/GlobalData.h"
 #include "GameLogic/PartitionManager.h"
 #include "WW3D2/dx11runtime.h"
+#include "Platform/RendererName.h"
+#include "Platform/RenderFowDiagnostics.h"
 
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -371,6 +373,7 @@ void W3DShroud::setShroudLevel(Int x, Int y, W3DShroudLevel level, Bool textureO
 			level = TheGlobalData->m_shroudAlpha;
 
 		m_cellsWritten = TRUE;
+		++m_fowSourceUpdates;
 		// logic writes the cells its partition covers, and the ring starts past them (fillBorderRamp)
 		if (x >= m_logicCellsX)
 			m_logicCellsX = x + 1;
@@ -600,9 +603,9 @@ void W3DShroud::fillBorderShroudData(W3DShroudLevel level, SurfaceClass* pDestSu
 }
 
 /** Writes the border's ring round the cells logic owns in the source surface (SHROUD_BORDER_RAMP): each
-texel past them the mix of its nearest owned edge cell's texel and the border's (the unused row's, so
-after fillBorderShroudData), by its distance out over the ring's width, smoothstepped.  A channel at a
-time, 5:6:5 or the debug fog of war's 4:4:4:4.
+texel past them the mix of its nearest owned edge cell's texel, taken no lighter than the border's, and
+the border's (the unused row's, so after fillBorderShroudData), by its distance out over the ring's
+width, smoothstepped.  A channel at a time, 5:6:5 or the debug fog of war's 4:4:4:4.
 
 Logic owns fewer cells than the grid holds on a map whose playable boundary is smaller than its
 heightmap less the border: the partition covers the active boundary, the grid the heightmap.  Nothing
@@ -654,8 +657,11 @@ void W3DShroud::fillBorderRamp(void)
 			{
 				if (masks[c] == 0)
 					continue;
-				const Real from = (Real)((edge >> shifts[c]) & masks[c]);
+				// never lighter than the border: a unit's sight on the edge cell lit the ring like fog it had
+				// cleared (owner, 2026-12-11); the survey line marks the edge, and a dark edge still eases out
 				const Real to = (Real)((border >> shifts[c]) & masks[c]);
+				const Real seen = (Real)((edge >> shifts[c]) & masks[c]);
+				const Real from = (seen < to) ? seen : to;
 				mixed |= (UnsignedShort)(REAL_TO_INT_FLOOR(from + (to - from) * t + 0.5f) << shifts[c]);
 			}
 			row[x] = mixed;
@@ -663,16 +669,19 @@ void W3DShroud::fillBorderRamp(void)
 	}
 }
 
-/** The border's level at a map's start.  It was the shroud's black.  It is lit a little now, darker
-than ground in the fog (FogAlpha 127), so it still reads as out of bounds; the clamp carries the same
-texel over the ground drawn past the map (TerrainSkirt.h), and the two meet without a line.  Only
-the start: a script that asks for the border shrouded (setBorderShroudLevel with ShroudAlpha) still
-gets black, and one that clears it gets it clear. */
+/** The border's level at a map's start: a shade under the fog's, so the ground past the edge reads as
+fogged ground a little darker.  It was the shroud's black, then a flat 96, which on a generated map's
+dark earth stood at the edge as a black wall (owner, 2026-12-11); the survey line round the playable
+area (W3DInGameUI::drawPlayableEdge) now says where the map ends.  The clamp carries the same texel over
+the ground drawn past the map (TerrainSkirt.h), and the two meet without a line.  Only the start: a
+script that asks for the border shrouded (setBorderShroudLevel with ShroudAlpha) still gets black, and
+one that clears it gets it clear. */
 W3DShroudLevel W3DShroud::defaultBorderShroudLevel(void)
 {
-	const W3DShroudLevel BORDER_SHROUD_DEFAULT = 96;
-	const W3DShroudLevel shroud = (W3DShroudLevel)TheGlobalData->m_shroudAlpha;
-	return shroud > BORDER_SHROUD_DEFAULT ? shroud : BORDER_SHROUD_DEFAULT;
+	const Int BORDER_UNDER_FOG = 32;	// levels darker than FogAlpha: 95 at the default 127
+	const Int fog = (Int)TheGlobalData->m_fogAlpha - BORDER_UNDER_FOG;
+	const Int shroud = (Int)TheGlobalData->m_shroudAlpha;
+	return (W3DShroudLevel)(fog > shroud ? fog : shroud);
 }
 
 /**Set the shroud color within the border area of the map*/
@@ -925,6 +934,36 @@ void W3DShroud::render(CameraClass *cam)
 	}
 
 	{
+		++m_fowCopies;
+		RenderFowDiagnostics &fow = Render_Fow_Diagnostics();
+		D3DSURFACE_DESC srcDesc, dstDesc;
+		fow.SrcWidth = (unsigned)m_numCellsX;
+		fow.SrcHeight = (unsigned)m_numCellsY;
+		fow.DstWidth = (unsigned)m_dstTextureWidth;
+		fow.DstHeight = (unsigned)m_dstTextureHeight;
+		fow.Format = "R5G6B5";
+		if (m_pSrcTexture != NULL && m_pSrcTexture->GetDesc(&srcDesc) == D3D_OK) {
+			fow.SrcWidth = srcDesc.Width;
+			fow.SrcHeight = srcDesc.Height;
+		}
+		if (m_pDstTexture != NULL && m_pDstTexture->Peek_D3D_Texture() != NULL
+			&& m_pDstTexture->Peek_D3D_Texture()->GetLevelDesc(0, &dstDesc) == D3D_OK) {
+			fow.DstWidth = dstDesc.Width;
+			fow.DstHeight = dstDesc.Height;
+			fow.Format = dstDesc.Format == D3DFMT_R5G6B5 ? "R5G6B5"
+				: dstDesc.Format == D3DFMT_A4R4G4B4 ? "A4R4G4B4" : "other";
+		}
+		fow.CellsX = (unsigned)m_numCellsX;
+		fow.CellsY = (unsigned)m_numCellsY;
+		fow.SourceUpdates = m_fowSourceUpdates;
+		fow.Copies = m_fowCopies;
+		if (!fow.SourceLogged) {
+			fow.SourceLogged = true;
+			fprintf(stderr, "[GX-FOW] shroud src=%ux%u dst=%ux%u cells=%dx%d format=%s "
+				"source_updates=%u copies=%u\n",
+				fow.SrcWidth, fow.SrcHeight, fow.DstWidth, fow.DstHeight,
+				fow.CellsX, fow.CellsY, fow.Format, fow.SourceUpdates, fow.Copies);
+		}
 		USE_PERF_TIMER(shroudCopy)
 		DX8Wrapper::_Copy_DX8_Rects(
 				m_pSrcTexture,

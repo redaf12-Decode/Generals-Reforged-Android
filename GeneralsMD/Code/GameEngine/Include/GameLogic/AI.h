@@ -121,8 +121,7 @@ public:
 	TSkillSet		m_skillSet4;
 	TSkillSet		m_skillSet5;
 	AsciiString m_baseDefenseStructure1;
-	AsciiString m_spotter;				///< the unit sent along with a gun that fires past its own sight; empty for a side without one
-	std::vector<AsciiString> m_artillery;	///< the side's guns that fire past their own sight, one of them added to a share of its attack teams (AIDifficultyProfile m_artilleryShare)
+	std::vector<AsciiString> m_artillery;	///< the side's long-range guns, one of them added to a share of its attack teams (AIDifficultyProfile m_artilleryShare)
 	AISideInfo *m_next;
 };
 EMPTY_DTOR(AISideInfo)
@@ -390,9 +389,8 @@ struct AIDifficultyProfile
 	Real	m_siteRetrySeconds;							///< how long a cancelled site's spot is left alone before it is placed again
 	Bool	m_stageDozers;									///< an idle dozer walks to the site the base builder waits on money for
 
-	// Artillery that fires past its own sight
-	Int		m_artillerySpotters;						///< the side's spotters (AISideInfo m_spotter) added to a team that brings such a gun and no spotter
-	Real	m_artilleryShare;								///< the share of a side's attack teams with no such gun that are given one of its own (AISideInfo m_artillery)
+	// Long-range artillery
+	Real	m_artilleryShare;								///< the share of a side's attack teams with no gun that are given one of its own (AISideInfo m_artillery)
 
 	// Coming under fire (AIPlayer::answerFire): what it does about a gun that is hitting it
 	Real	m_influenceSeconds;							///< how old its map of what can shoot where may be when it is read
@@ -506,6 +504,11 @@ struct AIShotPattern
 
 const Real AI_CANNOT_KILL = -1.0f;
 
+/** Nothing may shoot it, as WeaponSet refuses it: the kind (a Supply Drop Zone's cargo plane) or the status set at
+	* run time (King of the Hill's tower, a Direct Strike plot's unit).  What the AI reads as unknown when it is not
+	* its friend's. */
+Bool aiUnattackable( const Object *obj );
+
 /** Frames until a weapon firing this pattern kills a target with this much health, or
 	* AI_CANNOT_KILL when it does no damage to it. */
 Real aiFramesToKill( Real targetHealth, const AIShotPattern &shots );
@@ -549,13 +552,39 @@ Real aiTargetKillRate( Real value, Real framesToKill, Real gap, Real speed );
 	* the higher rate, then the nearer, then the lower ObjectID. */
 Bool aiTargetBeats( const AITargetRating &a, const AITargetRating &b );
 
-/// a long gun's first pick, the nearest enemy a laser paints (AI.cpp); NULL for any other shooter
-Object *aiPickPaintedTarget( const Object *me, const Coord3D *center, Real range, PartitionFilter **filters,
-														 PartitionFilter **moreFilters, const AttackPriorityInfo *info );
-
 /** One pairing as 0..1, money for money: 0.5 an even trade, 1 when my side kills sixteen times
 	* faster for its price (or cannot be hurt back), 0 when it cannot hurt the other side. */
 Real aiMatchupScore( Real myFramesToKill, Real theirFramesToKill, Real myCost, Real theirCost );
+
+/** One side of a ground fight between two units, for aiCloseInFrames. */
+struct AICloseIn
+{
+	Real m_reach;				///< its ground gun's
+	Real m_speed;				///< top speed, a frame
+	Bool m_crushes;			///< it can drive over the other one
+	Bool m_aimsStanding;	///< a man or a turret, which can step back and still shoot (tacticsFor's kite)
+};
+
+/** Two ground units' frames to kill each other, for aiMatchupScore, with the walk between them counted.
+	* The outranged one fires only once it has walked the gap, so the other's kill comes that much sooner,
+	* up to four times sooner; and it fires a quarter as often when the other aims standing, is as fast and
+	* reaches at least half as far again, since that one kites it.  A crusher with a gun on the target kills
+	* it no later than the drive across its own reach takes, and never kites from it. */
+void aiCloseInFrames( const AICloseIn &mine, const AICloseIn &theirs, Real *myFrames, Real *theirFrames );
+
+/** What a unit type traded this match on the same 0..1 scale: value killed over value lost through
+	* aiMatchupScore's mapping, 0.5 even, 1 with nothing lost, 0 with nothing killed. */
+Real aiTradeScore( Real killed, Real lost );
+
+/** The paper score (aiMatchupScore) with what the unit type actually traded this match blended in (the
+	* trade ledger, AIPlayer::recordTrade).  Nothing until the type has a sample of value killed and lost
+	* (AI_TRADE_SAMPLE_MIN in AI.cpp); then half of weight, up to all of it at a full sample.  The trade
+	* seen is the type's against everything, averaged with its trade against this one kind once that pair
+	* has the sample too: the type's carries the deaths to toxin fields and superweapons no pairing names,
+	* the pair's the counter a paper score gets wrong (Dragons 0.57 against Scorpions on paper, 0.18 in
+	* the ledger).  A paper 0, a unit that cannot hurt the kind at all, stays 0. */
+Real aiTradedScore( Real paper, Real weight, Real typeKilled, Real typeLost, Real pairKilled, Real pairLost );
+Bool aiTradeSampled( Real killed, Real lost );		///< enough of a ledger row to weigh in aiTradedScore
 
 /** How one army's mix trades against another's, money for money: 1 an even trade, above 1 when my
 	* money kills theirs faster than theirs kills mine, clamped to 1/16..16.  score holds myKinds rows of
@@ -810,6 +839,9 @@ class AIGroundFlood
 public:
 	typedef Bool (*WalkableFunc)( Int x, Int y, void *userData );
 	AIGroundFlood( Int width, Int height, WalkableFunc walkable, void *userData );
+	/// as if newly built on the same grid, for the cost of the cells the last flood touched rather than the whole grid
+	void reset( WalkableFunc walkable, void *userData );
+	Bool isGrid( Int width, Int height ) const { return m_width == width && m_height == height; }
 	void addSource( Int x, Int y );						///< distance 0; every source goes in before the first next()
 	void setMaxDistance( Int maxDistance ) { m_max = maxDistance; }	///< nothing further is entered
 	Bool next( Int *x, Int *y, Int *distance );	///< the nearest cell not yet handed out, FALSE when none is left
@@ -823,12 +855,20 @@ private:
 	void *m_userData;
 	std::vector<UnsignedShort> m_dist;
 	std::vector<UnsignedByte> m_walk;			///< 0 not asked yet, 1 may be entered, 2 may not
+	std::vector<Int> m_touched;					///< every cell whose m_dist or m_walk left its start value, for reset()
 	std::vector<Int> m_bucket[ 4 ];
 	Int m_at;
 	Int m_cursor;
 	Int m_pending;
 	Int m_max;
 };
+
+/** The cells of a finished ground field, width cells wide, that lie a whole number of strides from origin inside
+	* window (both ends included), between two ground distances: nearest by the ground first, in row order among
+	* cells as far.  They are the cells a flood over the same ground hands out, read off the field instead of
+	* walked again.  cells gets y * width + x. */
+void aiCellsByGround( const std::vector<UnsignedShort> &field, Int width, const ICoord2D &origin, Int stride,
+											const IRegion2D &window, Int minDistance, Int maxDistance, std::vector<Int> *cells );
 
 /** The narrowest place on an enemy's road in, for the Turtle's line.  fromBase and fromThreat are
 	* ground fields over a grid width cells wide and cells long; a cell is on the road when the drive
@@ -1056,11 +1096,11 @@ Int aiEnemyNear( const Player *of, const Coord3D *pos );
 Object *aiFindMender( Player *player, Object *unit, CommandSourceType cmdSource, Bool auras = FALSE );
 /** How far this finished building mends the units round it, 0 for none. */
 Real aiMendRadius( const Object *building );
-/** The building within radius of center a soldier goes for next, or NULL: the one nearest center that
-	* is not in tried, that a player's order may enter, and that has a seat left after the owner's other
-	* men walking to it.  A building its owner has neither in sight nor remembers is left out, so nothing
-	* he has not seen decides the search.  With no such building, the nearest friendly transport on the
-	* ground with a seat left by the same test (a Humvee, a Chinook, a bunkered Overlord). */
+/** What a soldier goes for next within radius of center, or NULL: his owner's nearest transport on the
+	* ground (a Humvee, a Chinook, a bunkered Overlord), and with none the nearest building.  Either is one
+	* that is not in tried, that a player's order may enter, and that has a seat left after the owner's
+	* other men walking to it.  A building its owner has neither in sight nor remembers is left out, so
+	* nothing he has not seen decides the search. */
 Object *aiFindFreeGarrison( Object *unit, const Coord3D *center, Real radius, const std::vector<ObjectID> &tried );
 
 /** A skirmish AI's purchase queue, on every rung with a bank target.  Every spender asks it before it pays, with a stable key (a
@@ -1199,6 +1239,13 @@ AIPressure aiPressureLevel( Real chance, Bool enemyBaseInSight, AIPressure curre
 	* trickle sent at an enemy who outnumbers it is a gift. */
 Bool aiReleaseWaveAt( AIPressure level, Real heldPower, Real wavePower, UnsignedInt heldFrames, UnsignedInt maxHoldFrames );
 
+/** How far a point is from a road's end along the road: onto the nearest stretch and on down from there. */
+Real aiRouteLeft( const std::vector<Coord3D> &route, const Coord3D *from );
+
+/** A helicopter held back from a walking wave flies once the walkers, at walkSpeed, would take no longer
+	* to cover walkersLeft than it would to cover airLeft at airSpeed.  A speed of zero never holds it. */
+Bool aiAirWaitOver( Real walkersLeft, Real walkSpeed, Real airLeft, Real airSpeed );
+
 class TAiData : public Snapshot
 {
 public:
@@ -1208,10 +1255,13 @@ public:
 	void addSideInfo(AISideInfo *info);
 	void addFactionBuildList(AISideBuildList *buildList);
 
-	/// a side's resource, defence and skill set entry, and its skirmish build list; NULL when it has none
-	const AISideInfo *findSideInfo( const AsciiString &side ) const;
-	const AISideBuildList *findBuildList( const AsciiString &side ) const;
-	const AISideInfo *findSideInfo( const Player *player ) const;	///< by the player's side
+	/** A side's resource, defence and skill set entry, and its skirmish build list.  Under -modfactions a
+		* mod faction's own mod's AIData.ini is loaded under "M<n>~<side>" (AI::parseAiDataDefinition), so
+		* modIndex asks for that first and falls back on retail's entry of the side when the mod has none.
+		* NULL when neither has one. */
+	const AISideInfo *findSideInfo( const AsciiString &side, Int modIndex ) const;
+	const AISideBuildList *findBuildList( const AsciiString &side, Int modIndex ) const;
+	const AISideInfo *findSideInfo( const Player *player ) const;	///< by the player's side and template's mod
 
 	// --------------- inherited from Snapshot interface --------------
 	void crc( Xfer *xfer );
@@ -1395,6 +1445,8 @@ public:
 	enum FormationID getNextFormationID(void);
 
 	static void parseAiDataDefinition( INI* ini );
+	/// the key a mod's AIData entries are filed under: "M<n>~America" for mod index n-1, the side itself for retail (-1)
+	static AsciiString modSideKey( const AsciiString &side, Int modIndex );
 
 	static Int s_enemyScans;								///< see getEnemyScanCountThisFrame
 	static Real s_lastPathfindMS;						///< see getLastPathfindMS
@@ -1542,6 +1594,7 @@ enum AICommandType	// Stored in save file, do not reorder/renumber.  jba.
 	AICMD_EVACUATE_INSTANTLY,
 	AICMD_EXIT_INSTANTLY,
 	AICMD_GUARD_RETALIATE,
+	AICMD_FETCH_PASSENGER,
 
 	AICMD_NUM_COMMANDS	// keep last
 };
@@ -1842,6 +1895,13 @@ public:
 		aiDoCommand(&parms);
 	}
 
+	inline void aiFetchPassenger( Object *passenger, CommandSourceType cmdSource )
+	{
+		AICommandParms parms(AICMD_FETCH_PASSENGER, cmdSource);
+		parms.m_obj = passenger;
+		aiDoCommand(&parms);
+	}
+
 	inline void aiDock( Object *obj, CommandSourceType cmdSource )
 	{
 		AICommandParms parms(AICMD_DOCK, cmdSource);
@@ -2033,7 +2093,10 @@ public:
 	void xfer( Xfer *xfer );
 	void loadPostProcess( void );
 
-	void groupMoveToPosition( const Coord3D *pos, Bool addWaypoint, CommandSourceType cmdSource );
+	void groupMoveToPosition( const Coord3D *pos, Bool addWaypoint, CommandSourceType cmdSource, Bool takeLanes = TRUE );
+	/** A map script's move to one waypoint: the members keep their places in the team on EA's own routes, with
+			none of the lanes across the road a player's or a computer's order hands out. */
+	void groupMoveToWaypoint( const Waypoint *way );
 	void groupMoveToAndEvacuate( const Coord3D *pos, CommandSourceType cmdSource );			///< move to given position(s)
 	void groupMoveToAndEvacuateAndExit( const Coord3D *pos, CommandSourceType cmdSource );			///< move to given position & unload transport.
 	void groupIdle(CommandSourceType cmdSource);						///< Enter idle state.
@@ -2063,9 +2126,11 @@ public:
 	void groupGetHealed( Object *healDepot, CommandSourceType cmdSource );		///< go get healed at the heal depot
 	void groupGetRepaired( Object *repairDepot, CommandSourceType cmdSource );///< go get repaired at the repair depot
 	void groupEnter( Object *obj, CommandSourceType cmdSource );							///< enter the given object
+	void groupFetchPassenger( Object *passenger, CommandSourceType cmdSource );	///< transports go to passenger and take it in
 	void groupDock( Object *obj, CommandSourceType cmdSource );							///< get near given object and wait for enter clearance
 	void groupExit( Object *objectToExit, CommandSourceType cmdSource );			///< get out of this Object
-	void groupEvacuate( CommandSourceType cmdSource );                                                                   ///< empty its contents
+	void groupEvacuate( CommandSourceType cmdSource, const Coord3D *at = NULL );			///< empty its contents; vehicle transports go to at first
+	static Bool unloadsWhereSent( const Object *obj );												///< a vehicle transport: Evacuate asks for a spot
 	void groupExecuteRailedTransport( CommandSourceType cmdSource );					///< execute railed transport events
 	void groupGoProne( const DamageInfo *damageInfo, CommandSourceType cmdSource );												///< life altering state change, if this AI can do it
 	void groupGuardPosition( const Coord3D *pos, GuardMode guardMode, CommandSourceType cmdSource );						///< guard the given spot

@@ -96,7 +96,7 @@ enum ScenarioActionType
 	SCENARIO_ACTION_SHIFTCONSTRUCT,		///< shiftconstruct <slot> <template> <position>; the same click with shift, onto the builder's order queue
 	SCENARIO_ACTION_STANCE,						///< stance <slot> <selector> aggressive|defensive; the stance key, as MSG_SET_STANCE
 	SCENARIO_ACTION_FORCEATTACK,			///< forceattack <slot> <selector> <targetSlot> <targetSelector> [primary|secondary|tertiary]; the attack key's click on one unit, as MSG_DO_FORCE_ATTACK_OBJECT, or with a slot a FIRE_WEAPON button's click on it (Kell's snipe), as MSG_DO_WEAPON_AT_OBJECT
-	SCENARIO_ACTION_CLICKENTER,				///< clickenter <slot> <selector> <targetSlot> <targetSelector>; a player's click into a building or transport, as MSG_ENTER
+	SCENARIO_ACTION_CLICKENTER,				///< clickenter <slot> <selector> <targetSlot> <targetSelector> [fetch|shiftfetch]; a player's click into a building or transport, as MSG_ENTER, or with fetch a transport's click on the unit it goes to pick up
 	SCENARIO_ACTION_WEAPONAT,					///< weaponat <slot> <selector> <position> [primary|secondary|tertiary]; a FIRE_WEAPON button's click on the ground, as MSG_DO_WEAPON_AT_LOCATION; tertiary when left out
 	SCENARIO_ACTION_SWITCHWEAPON,			///< switchweapon <slot> <selector> primary|secondary|tertiary; a SWITCH_WEAPON button (the Nuke Cannon's Neutron Shells), as MSG_SWITCH_WEAPONS
 	SCENARIO_ACTION_FORCEGROUND,			///< forceground <slot> <selector> <position>; the attack key's click on the ground, as MSG_DO_FORCE_ATTACK_GROUND
@@ -111,7 +111,6 @@ enum ScenarioActionType
 	SCENARIO_ACTION_REACHPROOF,				///< reachproof <slot> <selector> <targetSlot> <probe> [samples]; every matching defence's reach overlay against the logic, the probe stood on each sample point (ReachOverlay_prove)
 	SCENARIO_ACTION_HANDOVER,					///< handover <slot> <selector> <position> <targetSlot>; the match nearest the position goes to that seat through setTeam, as a capture does, and each upgrade module's state before and after is logged
 	SCENARIO_ACTION_TOPUP,						///< topup <slot> <template> <objects>; from now on, while the world holds fewer objects than that, this line's turn makes one on the road from the seat's start to the map's centre and attack-moves it there
-	SCENARIO_ACTION_AIRLIFT,					///< airlift <slot> <building> <position> <template>:<count>[,<template>:<count>...]; the airlift panel's OK, as MSG_DO_AIRLIFT_ORDER handed to the dispatcher for that seat
 	SCENARIO_ACTION_HEALTH,						///< health <slot> <selector> <percent> [rank]; every match set to that share of its health, and first to that veterancy rank (0-3, in targetSlot) when one is given; outside the command stream, as handover is
 	SCENARIO_ACTION_LANEMARCH,				///< lanemarch <slot> <selector> <dx>; the seat's units spawned since its last lanemarch that match, each attack-moving dx (in at.x) along x on its own y, as one formation at its slowest member's speed
 	SCENARIO_ACTION_LANEPLACE,				///< laneplace <slot> <template> <column> <row>; a Direct Strike purchase onto the seat's own plot at that grid slot (in at; column across the plot's front from the left, row back from it), through DirectStrikeDirector::placeUnit as MSG_DIRECTSTRIKE_ORDER is
@@ -130,7 +129,7 @@ enum ScenarioActionType
 	SCENARIO_ACTION_SCIENCE,					///< science <slot> <science>; the general's powers window's purchase with the seat's own rank and points, as MSG_PURCHASE_SCIENCE handed to the dispatcher (purchase grants rank and points first)
 	SCENARIO_ACTION_CLICKRALLY,				///< clickrally <slot> <building> <targetSlot> <targetSelector>; a player's click that puts the building's rally point in a building or transport, as MSG_SET_RALLY_POINT with the target's id
 	SCENARIO_ACTION_STATUES,					///< statues <slot> <anything>; turn the statue count (STATUE, HEADLESS STATUE) on from this frame; a file without it runs no count
-	SCENARIO_ACTION_SIGNAL						///< signal <slot> attack|defend|look <position>; the Alt+Z/X/C ally signal, as MSG_PLACE_SIGNAL handed to the dispatcher for that seat (one a second per seat, as ever)
+	SCENARIO_ACTION_SIGNAL						///< signal <slot> attack|defend|look|danger|help|onmyway|scout|enemy <position> [template]; an ally signal, on the living object of that template nearest the position when one is named, as MSG_PLACE_SIGNAL handed to the dispatcher for that seat (one a second per seat, as ever)
 };
 
 /// ScenarioAction::atStart when the position is plain numbers

@@ -32,9 +32,11 @@
 // SYSTEM INCLUDES ////////////////////////////////////////////////////////////
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 #include <algorithm>
+#include <set>
 #include "Platform/SleepMilliseconds.h"
 #include "Lib/Clock.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/LoadScreen.h"
 #if !defined(_WIN32)
 #include "cpudetect.h"		// getPreloadMemoryStatus, off Windows
 #endif
@@ -44,6 +46,7 @@
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
 #include "Common/GlobalData.h"
+#include "Common/JobSystem.h"
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -55,6 +58,7 @@
 #include "GameClient/AircraftEffects.h"
 #include "GameClient/Anim2D.h"
 #include "GameClient/CampaignManager.h"
+#include "GameClient/CaptureLook.h"
 #include "GameClient/ChallengeGenerals.h"
 #include "GameClient/CommandXlat.h"
 #include "GameClient/ControlBar.h"
@@ -75,6 +79,7 @@
 #include "GameClient/HotKey.h"
 #include "GameClient/IMEManager.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/KeptWreck.h"
 #include "GameClient/Keyboard.h"
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/LookAtXlat.h"
@@ -84,7 +89,6 @@
 #include "GameClient/ObserverCamera.h"
 #include "GameClient/ParticleSys.h"
 #include "GameClient/PlaceEventTranslator.h"
-#include "GameClient/RadarContactMarks.h"
 #include "GameClient/RayEffect.h"
 #include "GameClient/SelectionXlat.h"
 #include "GameClient/Shell.h"
@@ -96,7 +100,6 @@
 #include "GameClient/View.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/WindowXlat.h"
-#include "GameClient/TouchControls.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/GhostObject.h"
@@ -107,6 +110,7 @@
 #include "GameNetwork/GameSpy/StagingRoomGameInfo.h"
 #include "GameNetwork/NetworkInterface.h"
 #include "GameNetwork/Online/OnlineQueues.h"
+#include "GameNetwork/Online/OnlineUnits.h"
 #include "GameNetwork/Transport.h"
 #ifdef _INTERNAL
 // for occasional debugging...
@@ -259,6 +263,7 @@ GameClient::~GameClient()
 	for( draw = m_drawableList; draw; draw = nextDraw )
 	{
 		nextDraw = draw->getNextDrawable();
+		draw->forgetWreck();		// or one whose object still lies there is only taken off it
 		destroyDrawable( draw );
 	}
 	m_drawableList = NULL;
@@ -276,12 +281,13 @@ GameClient::~GameClient()
 	delete TheInGameUI;
 	TheInGameUI = NULL;
 
-	delete TheChallengeGenerals;
-	TheChallengeGenerals = NULL;
-
 	// delete the shell
 	delete TheShell;
 	TheShell = NULL;
+
+	// after the shell: a skirmish room still open saves itself as it closes, and naming its random pool asks the generals
+	delete TheChallengeGenerals;
+	TheChallengeGenerals = NULL;
 
 	delete TheIMEManager;
 	TheIMEManager = NULL;
@@ -398,8 +404,6 @@ void GameClient::init( void )
 		// since we only allocate one of each, don't bother pooling 'em
 		// ahead of the window system, so the console owns the key above Tab and every key it types
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") GameConsoleTranslator, 5 );
-		// ahead of the windows, so a thumb on a touch control is the control's and not the command bar's
-		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") TouchControlsTranslator, 8 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") WindowTranslator,     10 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") MetaEventTranslator,	20 );
 		m_translators[ m_numTranslators++ ] =	TheMessageStream->attachTranslator( MSGNEW("GameClientSubsystem") HotKeyTranslator,	25 );
@@ -569,6 +573,7 @@ void GameClient::reset( void )
 
 	// and so do the aircraft effects' drawable and particle system ids
 	AircraftEffects_reset();
+	CaptureLook_reset();
 
 	// and so does the colour table: it is built out of a roster and a set of alliances that the
 	// next map will not have
@@ -593,7 +598,10 @@ void GameClient::reset( void )
 			listed.push_back( draw );
 	}
 	for( size_t i = 0; i < listed.size(); ++i )
+	{
+		listed[ i ]->forgetWreck();		// no wreck outlives the map
 		destroyDrawable( listed[ i ] );
+	}
 	// the clear-game tick resets from inside the tick: what it made before that was never linked
 	for( size_t i = 0; i < m_madeInTick.size(); ++i )
 	{
@@ -602,6 +610,8 @@ void GameClient::reset( void )
 	}
 	m_madeInTick.clear();
 	m_drawableList = NULL;
+	m_drawableSlots.clear();
+	m_emptyDrawableSlots = 0;
 	// the clear-game tick resets from inside the tick, and what it and the ticks before left goes
 	// before the scene does
 	flushDestroyedDrawables();
@@ -647,9 +657,160 @@ void GameClient::registerDrawable( Drawable *draw )
 		return;
 
 	// add the drawable to the master list
-	draw->prependToList( &m_drawableList );
+	linkDrawable( draw );
 
 }  // end registerDrawable
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void GameClient::linkDrawable( Drawable *draw )
+{
+	draw->prependToList( &m_drawableList );
+
+	if( m_emptyDrawableSlots * 2 > m_drawableSlots.size() )
+	{
+		m_drawableSlots.erase( std::remove( m_drawableSlots.begin(), m_drawableSlots.end(), (Drawable *)NULL ), m_drawableSlots.end() );
+		m_emptyDrawableSlots = 0;
+		for( size_t slot = 0; slot < m_drawableSlots.size(); ++slot )
+			m_drawableSlots[ slot ]->friend_setListSlot( (Int)slot );
+	}
+	draw->friend_setListSlot( (Int)m_drawableSlots.size() );
+	m_drawableSlots.push_back( draw );
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void GameClient::unlinkDrawable( Drawable *draw )
+{
+	draw->removeFromList( &m_drawableList );
+	if( draw->getListSlot() < 0 )
+		return;		// reset destroys what the tick made and never linked
+	m_drawableSlots[ draw->getListSlot() ] = NULL;
+	draw->friend_setListSlot( -1 );
+	++m_emptyDrawableSlots;
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+void GameClient::prefetchDrawablesAfter( const Drawable *draw, WalkReads reads ) const
+{
+	// each step reads what the one before it asked for a few places earlier
+	enum { DRAWABLES_AHEAD = 8, OBJECTS_AHEAD = 5, PARTITIONS_AHEAD = 2 };
+	const Int slot = draw->getListSlot();
+	if( slot < DRAWABLES_AHEAD )
+		return;
+	if( const Drawable *ahead = m_drawableSlots[ slot - DRAWABLES_AHEAD ] )
+		ahead->prefetchForWalk( reads != WALK_PLACES );
+	if( reads != WALK_OBJECTS )
+		return;
+	const Drawable *withObject = m_drawableSlots[ slot - OBJECTS_AHEAD ];
+	if( withObject && withObject->getObject() )
+		withObject->getObject()->prefetchHotFields();
+	const Drawable *withPartition = m_drawableSlots[ slot - PARTITIONS_AHEAD ];
+	if( withPartition && withPartition->getObject() )
+		withPartition->getObject()->prefetchHotParts();
+}
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+const std::vector<DrawableID> &GameClient::walkDrawablesInJobs( WalkReads reads, DrawableJob job, void *context )
+{
+	enum { DRAWABLES_PER_JOB = 128 };
+	struct Walk
+	{
+		const GameClient *client;
+		Drawable *const *slots;
+		Byte *isWalked;
+		Int lastSlot;
+		WalkReads reads;
+		DrawableJob job;
+		void *context;
+	};
+	m_isSlotWalked.resize( m_drawableSlots.size() );
+	Walk walk = { this, m_drawableSlots.data(), m_isSlotWalked.data(), (Int)m_drawableSlots.size() - 1, reads, job, context };
+
+	JobSystem::parallel_for( (Int)m_drawableSlots.size(), DRAWABLES_PER_JOB, []( Int index, void *walkContext )
+	{
+		const Walk &walk = *static_cast<const Walk *>( walkContext );
+		const Int slot = walk.lastSlot - index;		// downwards, the way prefetchDrawablesAfter looks
+		Drawable *draw = walk.slots[ slot ];
+		if( draw == NULL )
+		{
+			walk.isWalked[ slot ] = TRUE;
+			return;
+		}
+		walk.client->prefetchDrawablesAfter( draw, walk.reads );
+		walk.isWalked[ slot ] = walk.job( draw, walk.context );
+	}, &walk );
+
+	m_leftByWalk.clear();
+	for( Int slot = walk.lastSlot; slot >= 0; --slot )
+		if( !m_isSlotWalked[ slot ] )
+			m_leftByWalk.push_back( m_drawableSlots[ slot ]->getID() );
+	return m_leftByWalk;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// a living unit with no fog memory: what is asked of its shroud stays its own, so a job may ask
+//-------------------------------------------------------------------------------------------------
+static Bool standsForPlainUnit( const Drawable *draw )
+{
+	const Object *object = draw->getObject();
+	if( object == NULL || object->getDrawable() != draw || object->isEffectivelyDead() || draw->isKeptWreck() )
+		return FALSE;
+	const PartitionData *partition = object->friend_getPartitionData();
+	return partition == NULL || partition->getGhostObject() == NULL;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// the drawable walk's work for a plain unit in sight, context the player drawn for; a fogged one's draw modules hear of it every pass
+//-------------------------------------------------------------------------------------------------
+static Bool updatePlainUnit( Drawable *draw, void *context )
+{
+	const Int localPlayerIndex = *static_cast<const Int *>( context );
+	if( !standsForPlainUnit( draw ) || !draw->isUpdateItsOwn() || draw->getFullyObscuredByShroud()
+			|| shroudForDrawing( draw->getObject(), localPlayerIndex ) >= OBJECTSHROUD_FOGGED )
+		return FALSE;
+	draw->updateDrawable();
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/// what the scene asks of a drawable's object, taken where no tick runs
+//-------------------------------------------------------------------------------------------------
+static void takeObjectForDraw( Drawable *draw, Object *object )
+{
+	Drawable::ObjectForDraw forDraw = draw->getObjectForDraw();
+	forDraw.hasObject = TRUE;
+	forDraw.awaitingBuilder = Object_isAwaitingBuilder( object->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ),
+																											object->getConstructionPercent() );
+	forDraw.empDisabled = object->isDisabledByType( DISABLED_EMP );
+	forDraw.outage = object->isKindOf( KINDOF_STRUCTURE )
+		&& ( object->isDisabledByType( DISABLED_UNDERPOWERED ) || object->isDisabledByType( DISABLED_SCRIPT_UNDERPOWERED )
+			|| object->isDisabledByType( DISABLED_HACKED ) );
+	const Player *player = object->getControllingPlayer();
+	forDraw.playerIndex = player->getPlayerIndex();
+	forDraw.skinPlayerIndex = TankSkin_seenPlayerIndex( object );
+	forDraw.playerColor = clientPlayerColor( player );
+	forDraw.safeOcclusionFrame = object->getSafeOcclusionFrame();
+	forDraw.layer = object->getLayer();
+	if( forDraw.layer != LAYER_GROUND )
+		forDraw.layerHeight = TheTerrainLogic->getLayerHeight( draw->getPosition()->x, draw->getPosition()->y, forDraw.layer );
+	draw->setObjectForDraw( forDraw );
+}
+
+//-------------------------------------------------------------------------------------------------
+/// the shroud and object walk's work for a plain unit on the ground, context as updatePlainUnit's
+//-------------------------------------------------------------------------------------------------
+static Bool readPlainUnit( Drawable *draw, void *context )
+{
+	const Int localPlayerIndex = *static_cast<const Int *>( context );
+	if( !standsForPlainUnit( draw ) || draw->getObject()->getLayer() != LAYER_GROUND )
+		return FALSE;
+	draw->setShroudForDraw( shroudForDrawing( draw->getObject(), localPlayerIndex ), FALSE );
+	takeObjectForDraw( draw, draw->getObject() );
+	return TRUE;
+}
 
 /* A Play vs AI match as this pass sees it, for its ai.result: the armies after random was resolved, and
 	 the player's numbers as the score screen shows them.  The AI army is the first computer seat's, never a
@@ -670,14 +831,7 @@ static void readAIMatch( Player *me, OnlineAIResult &out )
 			break;
 		}
 	}
-	ScoreKeeper *score = me->getScoreKeeper();
-	out.unitsBuilt = score->getTotalUnitsBuilt();
-	out.unitsLost = score->getTotalUnitsLost();
-	out.unitsKilled = score->getTotalUnitsDestroyed();
-	out.structuresBuilt = score->getTotalBuildingsBuilt();
-	out.structuresLost = score->getTotalBuildingsLost();
-	out.structuresKilled = score->getTotalBuildingsDestroyed();
-	out.moneyEarned = score->getTotalMoneyEarned();
+	out.figures = OnlineMatchFigures( me->getScoreKeeper() );
 }
 
 /** -----------------------------------------------------------------------------------------------
@@ -711,6 +865,7 @@ static void updateOnline( void )
 			{
 				s_aiResult.won = TheVictoryConditions->isLocalAlliedVictory();
 				s_aiResult.endFrame = endFrame;
+				OnlineCountMatchUnits();		// before the result, which takes the match's id with it
 				OnlineSendAIResult( s_aiResult );
 			}
 			else
@@ -768,7 +923,14 @@ static void updateOnline( void )
 	if (!s_reported && TheVictoryConditions && TheVictoryConditions->getEndFrame() > 0)
 	{
 		s_reported = TRUE;
+		OnlineCountMatchUnits();
 		TheGameSpyGame->sendOnlineReport( "endframe" );
+	}
+	else if (!s_reported && !TheGameLogic->isLoadingMap() && TheGameSpyGame->isLocalSideBeaten())
+	{
+		s_reported = TRUE;
+		OnlineCountMatchUnits();
+		TheGameSpyGame->sendOnlineReport( "beaten" );
 	}
 }
 
@@ -1013,10 +1175,12 @@ void GameClient::update( void )
 
 
 		// call the update for all client drawables
-		Drawable* draw = firstDrawable();
-		while (draw)
-		{	// update() could free the Drawable, so go ahead and grab 'next'
-			Drawable* next = draw->getNextDrawable();
+		const std::vector<DrawableID> &busyDrawables = walkDrawablesInJobs( WALK_OBJECTS, updatePlainUnit, &localPlayerIndex );
+		for( size_t busy = 0; busy < busyDrawables.size(); ++busy )
+		{
+			Drawable *draw = findDrawableByID( busyDrawables[ busy ] );
+			if( draw == NULL )
+				continue;		// freed by an earlier one's update
 #if defined(_DEBUG) || defined(_INTERNAL)
 			if (TheGlobalData->m_shroudOn)
 #else
@@ -1070,11 +1234,12 @@ void GameClient::update( void )
 						&& Object_isAwaitingBuilder( object->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ),
 																				 object->getConstructionPercent() );
 
-					draw->setFullyObscuredByShroud( GameClient_hiddenByShroud( ss, ownPlacementSilhouette ) );
+					// a wreck that stays is shown in the fog where the player saw it (Drawable::walkWreck, below)
+					if( !draw->isKeptWreck() )
+						draw->setFullyObscuredByShroud( GameClient_hiddenByShroud( ss, ownPlacementSilhouette ) );
 				}
 			}
 			draw->updateDrawable();
-			draw = next;
 		}
 	}
 	GameEngine_notePark( PARK_DRAWABLES, parkStart );
@@ -1086,8 +1251,14 @@ void GameClient::update( void )
 	// frozen time included, as the draw asked it.  The walk above has filled the cache for this player,
 	// so this reads it; the draw no longer calls into the partition beside a tick.
 	parkStart = Clock_Ticks();
-	for( Drawable *draw = m_drawableList; draw; draw = draw->getNextDrawable() )
+	Int wrecksLying = 0;
+	Drawable *oldestWreck = NULL;		// the list has the newest first
+	const std::vector<DrawableID> &unreadDrawables = walkDrawablesInJobs( WALK_OBJECTS, readPlainUnit, &localPlayerIndex );
+	for( size_t unread = 0; unread < unreadDrawables.size(); ++unread )
 	{
+		Drawable *draw = findDrawableByID( unreadDrawables[ unread ] );
+		if( draw == NULL )
+			continue;		// a wreck that has gone is destroyed here
 		Object *object = draw->getObject();
 		// An object that does not name this drawable back has been bound to another one, and destroying
 		// it destroyed that one only: this drawable's pointer outlived it.  The walk above only read the
@@ -1104,34 +1275,38 @@ void GameClient::update( void )
 			}
 			object = NULL;
 		}
-		Drawable::ObjectForDraw forDraw = draw->getObjectForDraw();
-		forDraw.hasObject = object != NULL;
 		if( object )
 		{
 			draw->setShroudForDraw( shroudForDrawing( object, localPlayerIndex ), object->isEffectivelyDead() );
 			// the dead burn away where they stood instead of sinking, where the scene can draw it
 			if( object->isEffectivelyDead() )
 				draw->takeDissolve( object );
+			if( draw->isKeptWreck() )
+				draw->walkWreck();
+			if( draw->isWreckLying() )
+			{
+				++wrecksLying;
+				oldestWreck = draw;
+			}
 			// and the rest of what the scene asks of it
-			forDraw.awaitingBuilder = Object_isAwaitingBuilder( object->testStatus( OBJECT_STATUS_UNDER_CONSTRUCTION ),
-																													object->getConstructionPercent() );
-			forDraw.empDisabled = object->isDisabledByType( DISABLED_EMP );
-			forDraw.outage = object->isKindOf( KINDOF_STRUCTURE )
-				&& ( object->isDisabledByType( DISABLED_UNDERPOWERED ) || object->isDisabledByType( DISABLED_SCRIPT_UNDERPOWERED )
-					|| object->isDisabledByType( DISABLED_HACKED ) );
-			const Player *player = object->getControllingPlayer();
-			forDraw.playerIndex = player->getPlayerIndex();
-			forDraw.skinPlayerIndex = TankSkin_seenPlayerIndex( object );
-			forDraw.playerColor = clientPlayerColor( player );
-			forDraw.safeOcclusionFrame = object->getSafeOcclusionFrame();
-			forDraw.layer = object->getLayer();
-			if( forDraw.layer != LAYER_GROUND )
-				forDraw.layerHeight = TheTerrainLogic->getLayerHeight( draw->getPosition()->x, draw->getPosition()->y, forDraw.layer );
-			draw->setObjectForDraw( forDraw );
+			takeObjectForDraw( draw, object );
 			continue;
 		}
+		Drawable::ObjectForDraw forDraw = draw->getObjectForDraw();
+		forDraw.hasObject = FALSE;
 		forDraw.awaitingBuilder = FALSE;
 		draw->setObjectForDraw( forDraw );
+		if( draw->isKeptWreck() )
+		{
+			if( !draw->walkWreck() )
+				destroyDrawable( draw );
+			else if( draw->isWreckLying() )
+			{
+				++wrecksLying;
+				oldestWreck = draw;
+			}
+			continue;
+		}
 		//Hack for prison camps which contain enemy prisoner drawables: another object holds the shroud
 		ObjectShroudStatus status = OBJECTSHROUD_CLEAR;
 		const ObjectID shroudObjectID = draw->getDrawableInfo()->m_shroudStatusObjectID;
@@ -1143,11 +1318,12 @@ void GameClient::update( void )
 		}
 		draw->setShroudForDraw( status, FALSE );
 	}
+	// ponytail: one a pass, which a pass a tick keeps up with; a loop if a bomb ever leaves more
+	if( wrecksLying > KeptWreck::MOST_HULKS )
+		oldestWreck->takeWreck();
 	GameEngine_notePark( PARK_DRAWREADS, parkStart );
 
-	// what a Turkiye radar paints in the fog, laid for the draw below from the walk above: from
-	// InGameUI::update, after the draw, a ring stayed one picture under a unit that walked into sight
-	RadarContactMarks_update();
+	CaptureLook_update();
 
 	// update all particle systems
 	if( !freezeTime )
@@ -1181,7 +1357,8 @@ void GameClient::update( void )
 			 of the loop's wall clock in a normal match.  -jumpToFrame skips it the same way until its
 			 frame, past the first, which draws the load away. */
 		const Bool jumping = ( TheGlobalData->m_noDraw > TheGameLogic->getFrame() && TheGameLogic->getFrame() > 0 )
-			|| TheObserverCamera.replaySkipsDraw( TheGameLogic->getFrame() );	// -directorreplays draws its replays alone
+			|| TheObserverCamera.replaySkipsDraw( TheGameLogic->getFrame() )	// -directorreplays draws its replays alone
+			|| ( CutsceneSkip_active() && !CutsceneSkip_drawsThisPass() );	// a skipped scene, drawn ten times a second
 		if (!TheGlobalData->m_headless && !jumping)
 		{
 #ifdef DEBUG_LOGGING
@@ -1254,25 +1431,41 @@ void GameClient::update( void )
 	GameEngine_notePark( PARK_UI, parkStart );
 }  // end update
 
+/// what iterateDrawablesInRegion's walk goes by; no region takes in everything
+struct RegionWalk
+{
+	const Region3D *region;
+	GameClient::DrawableJob tryInJob;
+	void *userData;
+};
+
+/// a drawable iterateDrawablesInRegion passes over: outside the region, or done here
+static Bool needsNoCall( Drawable *draw, void *context )
+{
+	const RegionWalk &walk = *static_cast<const RegionWalk *>( context );
+	const Region3D *region = walk.region;
+	const Coord3D pos = *draw->getPosition();
+	if( region != NULL &&
+		!(pos.x >= region->lo.x && pos.x <= region->hi.x &&
+			pos.y >= region->lo.y && pos.y <= region->hi.y &&
+			pos.z >= region->lo.z && pos.z <= region->hi.z) )
+		return TRUE;
+	return walk.tryInJob != NULL && walk.tryInJob( draw, walk.userData );
+}
+
 /** -----------------------------------------------------------------------------------------------
  * Call the given callback function for each object contained within the given region.
  */
-void GameClient::iterateDrawablesInRegion( Region3D *region, GameClientFuncPtr userFunc, void *userData )
+void GameClient::iterateDrawablesInRegion( Region3D *region, GameClientFuncPtr userFunc, void *userData, DrawableJob tryInJob )
 {
-	Drawable *draw, *nextDrawable;
-
-	for( draw = m_drawableList; draw; draw=nextDrawable )
+	RegionWalk walk = { region, tryInJob, userData };
+	// a copy: the callback may walk the drawables itself, and the walk keeps one list
+	const std::vector<DrawableID> inside = walkDrawablesInJobs( tryInJob ? WALK_OBJECTS : WALK_PLACES, needsNoCall, &walk );
+	for( const DrawableID id : inside )
 	{
-		nextDrawable = draw->getNextDrawable();
-
-		Coord3D pos = *draw->getPosition();
-		if( region == NULL ||
-			  (pos.x >= region->lo.x && pos.x <= region->hi.x &&
-			   pos.y >= region->lo.y && pos.y <= region->hi.y &&
-				 pos.z >= region->lo.z && pos.z <= region->hi.z) )
-		{
+		Drawable *draw = findDrawableByID( id );
+		if( draw != NULL )
 			(*userFunc)( draw, userData );
-		}
 	}
 }
 
@@ -1316,6 +1509,13 @@ void GameClient::destroyDrawable( Drawable *draw )
 		DEBUG_ASSERTCRASH( obj->getDrawable() == draw, ("Object/Drawable pointer mismatch!\n") );
 		obj->friend_bindToDrawable( NULL );
 
+		// a wreck that stays loses its object alone; the walk in update destroys it when it goes
+		if( draw->isKeptWreck() )
+		{
+			draw->friend_dropObject();
+			return;
+		}
+
 	}  // end if
 
 	/* LOGIC-THREAD.md phase 2, M4.  Inside a tick the drawable forgets its object, which the tick may
@@ -1332,7 +1532,7 @@ void GameClient::destroyDrawable( Drawable *draw )
 	}
 
 	// remove from the master list
-	draw->removeFromList(&m_drawableList);
+	unlinkDrawable( draw );
 
 	LOGIC_CENSUS( CENSUS_DESTROY_DRAWABLE );
 
@@ -1380,7 +1580,7 @@ void GameClient::linkDrawablesOfTick( void )
 		// one the same tick made was never linked
 		if( draw->getID() < m_drawableVector.size() && m_drawableVector[ draw->getID() ] == draw )
 		{
-			draw->removeFromList( &m_drawableList );
+			unlinkDrawable( draw );
 			removeDrawableFromLookupTable( draw );
 		}
 	}
@@ -1391,7 +1591,7 @@ void GameClient::linkDrawablesOfTick( void )
 		if( std::find( m_destroyedInTick.begin(), m_destroyedInTick.end(), draw ) != m_destroyedInTick.end() )
 			continue;
 		addDrawableToLookupTable( draw );
-		draw->prependToList( &m_drawableList );
+		linkDrawable( draw );
 	}
 	m_madeInTick.clear();
 }
@@ -1755,17 +1955,76 @@ void GameClient::preloadAssets( TimeOfDay timeOfDay )
 	PreloadMemoryStatus before, after;
 	getPreloadMemoryStatus(before);
 
-	// first, for every drawable in the map load the assets for all states we care about
+	// if this isn't one of the objects that can be preloaded ignore it.  A parachute and what hangs
+	// under it (a Supply Drop Zone crate) are made in the tick and asked for their bones in the same
+	// tick (ParachuteContain), before their flush; made here first, their module data has the bones
+	// already and the tick loads no model (LOGIC-THREAD.md M8)
+	auto preloads = []( const ThingTemplate *candidate )
+	{
+		return candidate->isKindOf( KINDOF_PRELOAD ) || candidate->isKindOf( KINDOF_PARACHUTE )
+			|| candidate->isKindOf( KINDOF_PARACHUTABLE ) || TheGlobalData->m_preloadEverything;
+	};
+
+	// the load bar walks this step by the work done of all of it, each piece weighed in quarter
+	// milliseconds by a fit over the 824 templates of a 2v2 Twilight Flame load (2026-12-14): 0.17 ms a
+	// template, 0.24 a model state and 3.1 a model no template before it named, which is the model's
+	// first load. Counted alike, the first factions' buildings held the bar near half for four seconds
+	// and the rest ran; weighed so, the bar is never more than 3% of the step off the clock
+	static const Int PRELOAD_DRAWABLE_WEIGHT = 4;
+	static const Int PRELOAD_TEMPLATE_WEIGHT = 1;
+	static const Int PRELOAD_STATE_WEIGHT = 1;
+	static const Int PRELOAD_NEW_MODEL_WEIGHT = 12;
+	std::set<AsciiString> modelsSeen;
+	std::vector<AsciiString> modelNames;
+	auto modelsOf = [&modelNames]( const ThingTemplate *candidate )
+	{
+		modelNames.clear();
+		const ModuleInfo &drawInfo = candidate->getDrawModuleInfo();
+		for( Int i = 0; i < drawInfo.getCount(); ++i )
+			drawInfo.getNthData( i )->appendModelNames( modelNames );
+	};
+	std::vector<Int> templateWeights;
 	Drawable *draw;
+	const ThingTemplate *tTemplate;
+	Int work = 0, done = 0;
 	for( draw = firstDrawable(); draw; draw = draw->getNextDrawable() )
+	{
+		work += PRELOAD_DRAWABLE_WEIGHT;
+		modelsOf( draw->getTemplate() );
+		modelsSeen.insert( modelNames.begin(), modelNames.end() );
+	}
+	for( tTemplate = TheThingFactory->firstTemplate(); tTemplate; tTemplate = tTemplate->friend_getNextTemplate() )
+	{
+		if( !preloads( tTemplate ) )
+			continue;
+		modelsOf( tTemplate );
+		Int newModels = 0;
+		for( size_t i = 0; i < modelNames.size(); ++i )
+		{
+			if( modelsSeen.insert( modelNames[i] ).second )
+				++newModels;
+		}
+		const Int weight = PRELOAD_TEMPLATE_WEIGHT + PRELOAD_STATE_WEIGHT * (Int)modelNames.size() + PRELOAD_NEW_MODEL_WEIGHT * newModels;
+		templateWeights.push_back( weight );
+		work += weight;
+	}
+	work = max( work, 1 );
+	size_t templateAt = 0;
+
+	// first, for every drawable in the map load the assets for all states we care about
+	// six seconds of this held the load screen's picture still; the pump keeps it moving
+	for( draw = firstDrawable(); draw; draw = draw->getNextDrawable() )
+	{
 		draw->preloadAssets( timeOfDay );
+		done += PRELOAD_DRAWABLE_WEIGHT;
+		LoadScreen::stepShare( (Real)done / (Real)work );
+	}
 
 	//
 	// now create a temporary drawble for each of the faction things we can create, preload
 	// their assets, and dump the drawable
 	//
 	AsciiString side;
-	const ThingTemplate *tTemplate;
 	Int preloaded = 0, considered = 0;
 	Int64 preloadStart, preloadEnd, preloadFreq = 0;
 	preloadStart = Clock_Ticks();
@@ -1775,16 +2034,13 @@ void GameClient::preloadAssets( TimeOfDay timeOfDay )
 	{
 		++considered;
 
-		// if this isn't one of the objects that can be preloaded ignore it.  A parachute and what hangs
-		// under it (a Supply Drop Zone crate) are made in the tick and asked for their bones in the same
-		// tick (ParachuteContain), before their flush; made here first, their module data has the bones
-		// already and the tick loads no model (LOGIC-THREAD.md M8)
-		if( tTemplate->isKindOf( KINDOF_PRELOAD ) == FALSE && tTemplate->isKindOf( KINDOF_PARACHUTE ) == FALSE
-				&& tTemplate->isKindOf( KINDOF_PARACHUTABLE ) == FALSE && !TheGlobalData->m_preloadEverything )
+		if( !preloads( tTemplate ) )
 			continue;
 
 		// create the drawable and do the preloading
 		draw = TheThingFactory->newDrawable( tTemplate );
+		if( templateAt < templateWeights.size() )
+			done += templateWeights[ templateAt++ ];
 		if( draw )
 		{
 			++preloaded;
@@ -1794,6 +2050,7 @@ void GameClient::preloadAssets( TimeOfDay timeOfDay )
 
 			// destroy the drawable
 			TheGameClient->destroyDrawable( draw );
+			LoadScreen::stepShare( (Real)done / (Real)work );
 
 		}  // end if
 
@@ -1958,6 +2215,10 @@ void GameClient::addTOCEntry( AsciiString name, UnsignedShort id )
 // ------------------------------------------------------------------------------------------------
 static Bool shouldSaveDrawable(const Drawable* draw)
 {
+	// a wreck whose object has gone is this machine's option, not part of the match
+	if (draw->isKeptWreck() && draw->getObject() == NULL)
+		return false;
+
 	if (draw->testDrawableStatus(DRAWABLE_STATUS_NO_SAVE))
 	{
 		if (draw->getObject() == NULL)

@@ -249,11 +249,12 @@ public:
 	bool Configure_Presentation(bool vsync);
 	bool Presentation_Ready() const { return Window == NULL || PresentationKnown; }
 	bool Using_VSync() const { return Window != NULL && VSync; }
-	/// Android's lifecycle (SdlGameEngine): an app in the background has no surface to show on, so the
-	/// window is let go of at once, and the first Present after the app comes back claims it again, which
-	/// has SDL make a swapchain on the new surface.  Presents between show nothing (not_shown).  Nothing
-	/// calls it off Android, where the window stays claimed from Create to the end.
-	static void Set_Window_Suspended(bool suspended);
+
+    /// Android's lifecycle (SdlGameEngine): an app in the background has no surface to show on, so the
+    /// window is let go of at once, and the first Present after the app comes back claims it again, which
+    /// has SDL make a swapchain on the new surface.  Presents between show nothing (not_shown).  Nothing
+    /// calls it off Android, where the window stays claimed from Create to the end.
+    static void Set_Window_Suspended(bool suspended);
 
 	/// PERF1's timing aid (PosixDevice9's ZH_GPU_TIMING): with Serialize_Submits, every submit waits for
 	/// its fence, so the waits add up to the GPU's time for the work (CPU and GPU no longer overlap, so a
@@ -284,7 +285,7 @@ public:
 	/// swapchain otherwise does (SDL frees what a submit left only as the GPU finishes it; a loop that
 	/// never waits runs ahead without bound).  With hz, the frames are paced at hz a second, each on the
 	/// next tick as vsync would put it.  Both waits add up in offscreen_ms, not acquire_ms.  The tests'
-	/// offscreen frames never ask for this: their Present stays a flush and a copy to the front.
+	/// offscreen frames never ask for this: their Present stays a flush and a copy to the target.
 	void Set_Offscreen_Presents(unsigned int hz);
 	bool Offscreen_Presents() const { return OffscreenPresents; }
 
@@ -300,9 +301,10 @@ public:
 
 	SDL_GPUDevice * Device() const { return GpuDevice; }
 	SDL_GPUTexture * Back_Buffer() const { return BackBuffer; }
-	/// What the last Present showed: the back buffer is copied here at each Present, so the front buffer
-	/// (GetFrontBufferData) is the presented picture whenever it is asked for (A3d).
-	SDL_GPUTexture * Front_Copy() const { return FrontCopy; }
+	/// D3D9's front buffer is the picture the device last presented, and the back buffer still holds it
+	/// between Present and the next frame's first draw: that is what GetFrontBufferData reads, with no
+	/// copy of the whole frame made every Present for a query no POSIX caller asks (WW3D's screenshot
+	/// path, the only one, is Windows-only).
 	/// Opaque scene before the first water draw, cached per actual colour/depth target and frame.
 	SDL_GPUTexture * Water_Background(const SdlTarget &source);
 	/// Device depth (0..1), resolved into an independent R32_FLOAT texture between render passes, in the
@@ -394,14 +396,13 @@ private:
 
 	SDL_GPUDevice * GpuDevice;
 	SDL_Window * Window;				///< C2's, claimed; null for an offscreen frame
-	bool WindowClaimed;			///< Window is claimed for GpuDevice now: false only while Set_Window_Suspended holds it
-	/// Lets go of Window while suspended, claims it back once not; true when Present may acquire from it.
-	bool Hold_Window();
+    bool WindowClaimed;                     ///< Window is claimed for GpuDevice now: false only while Set_Window_Suspended holds it
+    /// Lets go of Window while suspended, claims it back once not; true when Present may acquire from it.
+    bool Hold_Window();
 	bool VSync;					///< last confirmed swapchain mode; SDL claims a window with VSYNC
 	bool PresentationKnown;		///< a failed backend change must be retried, never treated as a cache hit
 	SDL_GPUTexture * BackBuffer;
 	SDL_GPUTexture * DepthStencil;
-	SDL_GPUTexture * FrontCopy;			///< the last presented picture
 	SDL_GPUTexture *SunShadowTexture = NULL;
 	unsigned SunShadowSize = 0;
 	struct SmokeResources;
@@ -454,7 +455,6 @@ private:
 	bool Create_Scene_Depth_Pipeline();
 	bool Resolve_Scene_Depth(struct SDL_GPUCommandBuffer *commands, SDL_GPUTexture *source,
 		SDL_GPUTexture *destination, unsigned int width, unsigned int height);
-	bool Copy_To_Front(struct SDL_GPUCommandBuffer * commands);
 	unsigned int DepthFormat;			///< an SDL_GPUTextureFormat: D24S8 where there is one, else D32S8
 	unsigned int BackWidth;
 	unsigned int BackHeight;
@@ -528,6 +528,7 @@ private:
 
 /// Whether the three ramps are D3D9's identity, value i as i * 257, which Present takes as a blit.
 bool Sdl_Gamma_Is_Identity(const uint16_t (*ramp)[256]);
+
 
 /// SdlGpuFrame::Set_Window_Suspended under a plain name, for SdlGameEngine.cpp, which declares it itself.
 void SdlGpuFrame_SetWindowSuspended(bool suspended);

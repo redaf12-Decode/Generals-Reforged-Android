@@ -1922,11 +1922,15 @@ static void crowdSeedLanesAlongWaypoint( AIGroup *group, std::list<Object *>& me
 {
 	if (group == NULL || way == NULL)
 		return;
-	/* A waypoint path in a mission is a route a scripter drew, down a road between what the cinematic
-		 puts on either side of it.  With a lane each, China's parade fanned out 80 feet across the road and
-		 off it, so the team drives its own offsets, as in EA's game. */
-	if (TheGameLogic->isMissionGame())	// a co-op mission too (COOP-MISSIONS.md)
+	/* Lanes are for the waves a skirmish computer sends up an approach.  Every other path, and any path in a
+		 mission, is a route a scripter drew, down a road between what stands on either side of it.  With a lane
+		 each, China's parade fanned out 80 feet across the road and off it, and a convoy on a custom skirmish
+		 map 98 (SUPZH's report), so the team drives its own offsets, as in EA's game. */
+	if (TheGameLogic->isMissionGame() || !way->isOnSkirmishApproach())	// a co-op mission too (COOP-MISSIONS.md)
+	{
+		crowdClearLanes( members );		// and none left over from the order before
 		return;
+	}
 	Coord2D min, max;
 	Coord3D center;
 	group->getMinMaxAndCenter( &min, &max, &center );
@@ -1959,7 +1963,7 @@ static Bool tunnelPaysFor( const Object *member, const Object *entrance, const C
 /**
  * Move to given position(s)
  */
-void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, CommandSourceType cmdSource )
+void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, CommandSourceType cmdSource, Bool takeLanes )
 {
 
   Coord3D position = *p_posIn;
@@ -2175,7 +2179,7 @@ void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, Com
 	groupDir.x = pos->x - center.x;
 	groupDir.y = pos->y - center.y;
 	const Coord3D groupCenter = center;
-	Bool spreadLanes = groupDir.length() > 1.0f;
+	Bool spreadLanes = takeLanes && groupDir.length() > 1.0f;
 	crowdClearLanes( m_memberList );	// this order replaces the last one, spread or no spread
 
 	if (spreadLanes)
@@ -2388,6 +2392,21 @@ void AIGroup::groupMoveToPosition( const Coord3D *p_posIn, Bool addWaypoint, Com
 				m_memberListSize, corridorMS, ordersMS));
 	}
 #endif
+}
+
+/**
+ * Move to the waypoint a map's script named
+ */
+void AIGroup::groupMoveToWaypoint( const Waypoint *way )
+{
+	groupMoveToPosition( way->getLocation(), FALSE, CMD_FROM_SCRIPT, FALSE );
+
+	for (std::list<Object *>::iterator i = m_memberList.begin(); i != m_memberList.end(); ++i)
+	{
+		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
+		if (ai != NULL)
+			ai->headForScriptWaypoint( way );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3231,6 +3250,30 @@ void AIGroup::groupEnter( Object *obj, CommandSourceType cmdSource )
 }
 
 /**
+ * The members, transports that can move, go to passenger and take it in.  One already beside it stays put
+ * and calls it, or a Chinook on the ground would take off and land again to cover two steps.
+ */
+void AIGroup::groupFetchPassenger( Object *passenger, CommandSourceType cmdSource )
+{
+	std::list<Object *>::iterator i;
+	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
+	{
+		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
+		if( ai == NULL )
+			continue;
+		if( AIFetchPassengerState::isBeside( *i, passenger ) )
+		{
+			ai->aiIdle( cmdSource );
+			passenger->getAIUpdateInterface()->aiEnter( *i, cmdSource );
+		}
+		else
+		{
+			ai->aiFetchPassenger( passenger, cmdSource );
+		}
+	}
+}
+
+/**
  * Get near given object and wait for enter clearance
  */
 void AIGroup::groupDock( Object *obj, CommandSourceType cmdSource )
@@ -3263,9 +3306,23 @@ void AIGroup::groupExit( Object *objectToExit,  CommandSourceType cmdSource )
 }
 
 /**
- * Empty its contents.
+ * A vehicle transport, on the ground or in the air: its Evacuate asks for a spot (ControlBar::
+ * processCommandUI).  Buildings, bunkers and garrisons are no VEHICLE, the Overlord's bunker is no
+ * TRANSPORT and the railed ferry, which takes no move from a player, is no VEHICLE.  One that cannot
+ * move now (a Battle Bus gone bunker, a Chinook on its ropes, an EMP) empties where it stands, since
+ * privateMoveToAndEvacuate would drop the order.
  */
-void AIGroup::groupEvacuate( CommandSourceType cmdSource )
+Bool AIGroup::unloadsWhereSent( const Object *obj )
+{
+	return obj->isKindOf( KINDOF_VEHICLE ) && obj->isKindOf( KINDOF_TRANSPORT ) && obj->getContain() != NULL
+		&& obj->isMobile();
+}
+
+/**
+ * Empty its contents.  With at, the spot the Evacuate button was pointed at: a vehicle transport
+ * drives or flies there, lands if it flies, and unloads; everything else empties where it stands.
+ */
+void AIGroup::groupEvacuate( CommandSourceType cmdSource, const Coord3D *at )
 {
 	std::list<Object *>::iterator i;
 	for( i = m_memberList.begin(); i != m_memberList.end(); ++i )
@@ -3273,10 +3330,11 @@ void AIGroup::groupEvacuate( CommandSourceType cmdSource )
 		AIUpdateInterface *ai = (*i)->getAIUpdateInterface();
 		if (ai)
 		{
-			if( (*i)->isKindOf( KINDOF_AIRCRAFT ) && (*i)->isAirborneTarget() )
+			const Bool goThere = at && unloadsWhereSent( *i );
+			if( goThere || ( (*i)->isKindOf( KINDOF_AIRCRAFT ) && (*i)->isAirborneTarget() ) )
 			{
 				//Calculate the highest point on the ground to drop off troops (chinook or other air transports)
-				Coord3D pos = *((*i)->getPosition());
+				Coord3D pos = goThere ? *at : *((*i)->getPosition());
 				PathfindLayerEnum layerAtDest = TheTerrainLogic->getHighestLayerForDestination( &pos );
 				pos.z = TheTerrainLogic->getLayerHeight( pos.x, pos.y, layerAtDest );
 				ai->aiMoveToAndEvacuate( &pos, cmdSource );

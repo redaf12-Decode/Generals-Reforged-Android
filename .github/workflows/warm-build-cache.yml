@@ -1,10 +1,11 @@
 name: Warm Android build caches
 
-# Fills the caches the production build restores: the Android SDK/NDK, the vendored third-party
-# sources, the Gradle home and ccache.  The production workflow saves those caches on its own, but
-# the first run after a toolchain or dependency change pays for all of it.  Running this workflow
-# once - or on a schedule - makes the next build-android run a restore instead of a download and a
-# cold compile.
+# Fills the caches the production build restores: the Android SDK/NDK, the downloaded third-party
+# sources, the Gradle home and ccache.  It never saves the engine's build directory or packaged
+# outputs; those are always compiled from the commit being built.  The production workflow saves
+# those caches on its own, but the first run after a toolchain or dependency change pays for all of
+# it.  Running this workflow once - or on a schedule - makes the next build-android run a restore
+# instead of a download and a cold compile.
 #
 # It compiles the same targets as the production build, so the ccache it saves is the compiler
 # output the production build would otherwise produce.  It does not package an APK and uploads
@@ -109,13 +110,16 @@ jobs:
 
       # setup-gradle caches the Gradle home, but the Kotlin/Compose/AGP artifacts only enter it
       # when a build resolves them.  This is the same task the production workflow resolves
-      # offline before packaging, so a warm run leaves exactly the dependencies that check needs.
+      # offline before packaging, plus the launcher's host tests that packaging runs before
+      # assembleRelease, so a warm run leaves exactly the dependencies those checks need.
       - name: Warm the Gradle dependency cache
         shell: bash
         run: |
           set -euo pipefail
           cd android
+          rm -rf app/build
           gradle --no-daemon --console=plain :app:compileReleaseKotlin
+          gradle --no-daemon --console=plain :app:testReleaseUnitTest
 
       - name: Resolve adaptive native build parallelism
         shell: bash
@@ -125,6 +129,14 @@ jobs:
           JOBS=$(zh_ci_build_jobs)
           echo "ZH_BUILD_JOBS=${JOBS}" >> "${GITHUB_ENV}"
           echo "Native build parallelism: ${JOBS}"
+
+      # A warm run must compile the commit it checked out, not a build tree left by an earlier
+      # run.  Only the ccache is saved; this directory is never cached.
+      - name: Start from a clean native build tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${BUILD_DIR}"
 
       - name: Configure ${{ matrix.backend }} Android CMake build
         shell: bash

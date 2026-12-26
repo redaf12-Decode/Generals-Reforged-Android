@@ -82,6 +82,7 @@ public:
 	ICoord2D m_size;							///< the size of the image needed when we draw it
 	Image *m_image;								///< the actual pointer to the mapped image
 	Image *m_imageNoTabs;					///< <ImageName>NoTabs when mapped: the painting without the command tabs' socket, drawn by the layouts that have no command tabs
+	Image *m_imageWide;						///< <ImageName>NoTabsWide when mapped: that painting two command columns wider, drawn while ControlBar::isCommandGridWide
 
 	// m_layer is where the image will get drawn,  everything in layer 0-2 gets drawn during the forground draw
 	// the layers 3-5 gets drawn during the background draw
@@ -121,15 +122,15 @@ private:
 
 
 /// The tooltips' art one TooltipImage prefix names (Tools/hud_command_bar.py, TIP_*): <prefix>Tip<piece> the
-/// build card's nine (ControlBarPopupDescription.wnd), <prefix>CursorTip<piece> the pointer's nine
-/// (Mouse::drawTooltip), <prefix>TipIcon<Kind> the card's figures, <prefix>TabPanel the Tab screen's painting
-/// (Diplomacy.cpp).  NULL where the art has none.
+/// nine of the boxes the console and the match's own panels stand in, <prefix>CursorTip<piece> the pointer's nine
+/// (Mouse::drawTooltip), <prefix>TipIcon<Kind> the figures of the card over a button (BuildCard.cpp, which has
+/// its own metal), <prefix>TabPanel the Tab screen's painting (Diplomacy.cpp).  NULL where the art has none.
 //-----------------------------------------------------------------------------
 struct ControlBarTooltipImages
 {
 	enum { ICON_MONEY, ICON_TIME, ICON_HEALTH, ICON_ARMOR, ICON_DAMAGE, ICON_RATE, ICON_RANGE, ICON_SPEED, ICON_POWER, ICON_COUNT };
 	const Image *card[ 9 ];					///< in ControlBarScheme::FRAME_* order
-	const Image *head[ 3 ];					///< <prefix>TipHead{TL,T,TR}: the card's top row without the figures' well, for a card with no figures
+	const Image *head[ 3 ];					///< <prefix>TipHead{TL,T,TR}: the same box's top row without the well under its title
 	const Image *cursor[ 9 ];
 	const Image *icon[ ICON_COUNT ];
 	const Image *tabPanel;
@@ -293,20 +294,9 @@ public:
 	AsciiString m_commandTabPageImage[ 2 ];
 	const Image *m_commandTabPage[ 2 ][ 4 ];
 
-	/// the smoke signal keys on the radar's top edge (SignalKind order: attack, defend, attention):
-	/// Signal<Kind>ButtonImage with H, P and I, Signal<Kind>UL/LR the seats at 100% radar and
-	/// SignalPlateUL/LR the steel, in the painting's coordinates.  A scheme naming none has no keys
-	enum { SIGNAL_KEY_COUNT = 3 };
-	AsciiString m_signalImage[ SIGNAL_KEY_COUNT ];
-	const Image *m_signal[ SIGNAL_KEY_COUNT ][ 4 ];
-	ICoord2D m_signalUL[ SIGNAL_KEY_COUNT ];
-	ICoord2D m_signalLR[ SIGNAL_KEY_COUNT ];
-	ICoord2D m_signalPlateUL;
-	ICoord2D m_signalPlateLR;
-	/// SignalPlateImage: the plate's own picture, drawn by the keys' window into the plate's rect so it
-	/// can ride a grown radar's top edge; NULL without the key
-	AsciiString m_signalPlateImageName;
-	const Image *m_signalPlateImage;
+	/// PingWheelImage: the stem of the side's ping wheel (AmericaProPingWheel gives AmericaProPingWheelBed
+	/// and ...Lit); empty for the default's.  The icons are every side's, ReforgedPingWheel<Kind>
+	AsciiString m_pingWheelImage;
 
 	/// GrownRadarImage: the side's own frame round a radar Minimap Size grew, <name>TL, T, TR, L, R, BL,
 	/// B, BR, C laid by drawGrownRadarFrame (hud_command_bar.py's grown_compose); GrownRadarRight the
@@ -367,9 +357,11 @@ public:
 	Image *m_powerPurchaseImage;
 
 	/// TalentImage: the prefix of the talents' art (Tools/hud_command_bar.py, paint_talents), <prefix> then
-	/// each TALENT_* name below; a scheme without it draws the promotion window's right half plain
-	enum { TALENT_WINDOW, TALENT_PLATE, TALENT_NODE = TALENT_PLATE + 4, TALENT_SPINE = TALENT_NODE + 4,
-				 TALENT_ARM_LEFT, TALENT_ARM_RIGHT, TALENT_PIECE_COUNT };
+	/// each TALENT_* name below; a scheme without it draws the promotion window's talent strip plain.
+	/// A frame a rank, a node a rank and state (locked, waiting, picked), a strap a card
+	enum { TALENT_RANKS = 5, TALENT_NODE_STATES = 3,
+				 TALENT_WINDOW = 0, TALENT_SPINE, TALENT_TICK, TALENT_FRAME, TALENT_NODE = TALENT_FRAME + TALENT_RANKS,
+				 TALENT_LOST = TALENT_NODE + TALENT_RANKS * TALENT_NODE_STATES, TALENT_PIECE_COUNT = TALENT_LOST + 2 * TALENT_RANKS };
 	AsciiString m_talentName;
 	const Image *m_talent[ TALENT_PIECE_COUNT ];				///< resolved by init; all NULL without the key
 
@@ -443,10 +435,6 @@ public:
 	/// the scheme on screen's page arrow 'arrow' (0 next, 1 previous): enabled, hilite, pushed,
 	/// disabled, or NULL when it names none
 	const Image *const *getCommandTabPageImages( Int arrow ) const;
-	/// the scheme on screen's signal key 'kind' pictures (enabled, hilite, pushed, disabled), NULL for none
-	const Image *const *getSignalImages( Int kind ) const;
-	/// its signal seats and plate in 800x600 design units, as getCommandTabSeats; FALSE for none
-	Bool getSignalSeats( IRegion2D *keys, IRegion2D *plate ) const;
 	/// the scheme on screen's grown radar frame pieces (ControlBarScheme::GROWN_*), NULL unless it names
 	/// all nine; with the right lip and the ledge in screen pixels, scaled as its art is
 	const Image *const *getGrownRadarPieces( void ) const;
@@ -457,8 +445,8 @@ public:
 	const Image *const *getKeyGridPieces( void ) const;
 	/// the scheme's art pixels to the screen's: the display's height over its creation height
 	Real getArtScale( void ) const;
-	/// its signal plate picture, NULL for none
-	const Image *getSignalPlateImage( void ) const { return m_currentScheme ? m_currentScheme->m_signalPlateImage : NULL; }
+	/// its ping wheel pieces' stem, empty for none
+	const AsciiString &getPingWheelImage( void ) const { return m_currentScheme ? m_currentScheme->m_pingWheelImage : AsciiString::TheEmptyString; }
 	/// the current scheme's talent pieces in ControlBarScheme::TALENT_* order, NULL when it names none
 	const Image *const *getTalentImages( void ) const;
 	/// the scheme on screen writes the money with thousands separators (MoneyThousands)
@@ -521,12 +509,5 @@ private:
 /// art's texels are 1080 pixels), the edges and the centre stretched between them.  FALSE, and nothing
 /// drawn, when the art lacks the two corners that size it
 Bool ControlBarDrawNinePieceBox( const Image *const *pieces, const IRegion2D& box, Real scale );
-/// the scheme on screen's radar frame (RadarFrameImage) round the radar window where it stands; FALSE,
-/// and nothing drawn, when the scheme names none
-Bool ControlBarDrawRadarFrame( void );
-/// the scheme on screen's powers tray (PowerTrayImage) as one box: its cell piece under each of `cells`,
-/// its top, foot and left edges and the two left corners outside `box`, no right edge (the tray's
-/// screen side).  FALSE, and nothing drawn, without the pieces
-Bool ControlBarDrawPowerTrayBox( const IRegion2D *cells, Int count, const IRegion2D &box );
 
 #endif // __CONTROL_BAR_SCHEME_H_

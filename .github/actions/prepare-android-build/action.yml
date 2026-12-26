@@ -1,8 +1,10 @@
 name: Prepare Android build
 description: >-
-  Restore, or install and save, the reusable parts of an Android build: the SDK/NDK, the vendored
-  third-party sources and the ccache directory.  The production build and the warm-cache workflow
-  both call this action, so they write and read the same keys and a warm run is a real head start.
+  Restore, or install and save, the reusable tooling of an Android build: the SDK/NDK, the
+  downloaded third-party sources and the compiler cache.  The engine's source tree, build
+  directory and packaged outputs are never cached.  The production build and the warm-cache
+  workflow both call this action, so they write and read the same keys and a warm run is a real
+  head start.
 
 inputs:
   renderer-backend:
@@ -118,16 +120,30 @@ runs:
         echo "${SDK_ROOT}/cmdline-tools/latest/bin" >> "${GITHUB_PATH}"
         echo "${SDK_ROOT}/platform-tools" >> "${GITHUB_PATH}"
 
-    # vendor.sh downloads and patches the exact sources CMakeLists.txt expects (SDL3, FFmpeg,
-    # mbedTLS, ...).  The key covers the script and the fork's patches, so an edited download or a
-    # new patch is a cache miss rather than a stale tree.
+    # The cache holds only the sources vendor.sh downloads, never the tracked engine tree
+    # (Libraries/Source/WWVegas and the rest).  A cache hit therefore cannot restore an older
+    # engine source over the commit being built; the key covers the download script, the FFmpeg
+    # build script and every patch, so a changed download is a miss.  The version prefix is
+    # bumped whenever the cached set changes: an old key would restore the whole tree.
     - name: Restore vendored dependencies
       id: vendor-cache
       if: inputs.with-vendor == 'true'
       uses: actions/cache@v4
       with:
-        path: GeneralsMD/Code/Libraries/Source
-        key: android-vendor-${{ runner.os }}-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/Tools/ffmpeg-build-android.sh', 'GeneralsMD/Code/Libraries/Source/*.patch') }}
+        path: |
+          GeneralsMD/Code/Libraries/Source/SDL3
+          GeneralsMD/Code/Libraries/Source/miniaudio
+          GeneralsMD/Code/Libraries/Source/glslang
+          GeneralsMD/Code/Libraries/Source/SPIRV-Cross
+          GeneralsMD/Code/Libraries/Source/SDL_shadercross
+          GeneralsMD/Code/Libraries/Source/freetype
+          GeneralsMD/Code/Libraries/Source/mbedtls
+          GeneralsMD/Code/Libraries/Source/GameSpy
+          GeneralsMD/Code/Libraries/Source/Compression/ZLib
+          GeneralsMD/Code/Libraries/Source/Compression/LZHCompress/CompLibHeader
+          GeneralsMD/Code/Libraries/Source/Compression/LZHCompress/CompLibSource
+          GeneralsMD/Code/Libraries/Source/FFmpeg/*.tar.xz
+        key: android-vendor-v2-${{ runner.os }}-${{ hashFiles('GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/Tools/ffmpeg-build-android.sh', 'GeneralsMD/Code/Libraries/Source/*.patch') }}
 
     - name: Fetch and prepare project dependencies
       if: inputs.with-vendor == 'true' && steps.vendor-cache.outputs.cache-hit != 'true'
@@ -136,19 +152,23 @@ runs:
         set -euo pipefail
         chmod +x GeneralsMD/Code/Tools/vendor.sh
         GeneralsMD/Code/Tools/vendor.sh
+
+    # A cache hit is only trusted after the files the build opens are present.  The cache holds the
+    # downloaded dependencies, so a miss here is an incomplete cache, not a source change.
+    - name: Verify vendored dependencies
+      if: inputs.with-vendor == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
         test -f GeneralsMD/Code/Libraries/Source/SDL3/CMakeLists.txt
-        test -f GeneralsMD/Code/Libraries/Source/FFmpeg/ffmpeg-8.1.2.tar.xz
+        ls GeneralsMD/Code/Libraries/Source/FFmpeg/*.tar.xz >/dev/null
         test -f GeneralsMD/Code/Libraries/Source/miniaudio/miniaudio.c
         test -f GeneralsMD/Code/Libraries/Source/mbedtls/library/ssl_tls.c
 
-    # The vendor cache holds the whole Libraries/Source tree, including the tracked WWVegas engine
-    # sources.  A cache hit from before an engine edit would otherwise restore the old files over the
-    # checked-out commit; the tests then read yesterday's source and fail on code that is already
-    # fixed.  The key covers the download inputs, not the commit, and caches are shared across
-    # branches, so a hit can come from any older commit.  The cache is only for downloaded
-    # dependencies, so put every tracked file under it back to the commit being built - the whole
-    # tree, not only WWVegas - and fail if any tracked file still differs.
-    - name: Restore tracked engine sources after vendor cache
+    # Each cached dependency directory still contains a tracked .gitignore.  Restore every tracked
+    # file to the commit being built and fail if one differs; the downloaded sources themselves are
+    # untracked, so no engine source can arrive from the cache.
+    - name: Restore tracked files under the vendor cache
       if: inputs.with-vendor == 'true'
       shell: bash
       run: |
@@ -162,16 +182,18 @@ runs:
     # The key is renderer-specific on purpose: a GLES object compiled from the same source is not
     # interchangeable with a Vulkan one, and the release/cxx17 component invalidates objects built
     # under different flags.  ccache itself also hashes the command line and compiler content, so a
-    # cache entry restored across a flag change is a miss rather than a wrong object.
+    # cache entry restored across a flag change is a miss rather than a wrong object.  The v3 prefix
+    # starts a new compiler cache: the old v2 entries were saved while the vendor cache could carry
+    # the whole engine tree, and a new build must not inherit objects from that tree.
     - name: Restore compiler cache
       id: ccache-cache
       if: inputs.with-ccache == 'true'
       uses: actions/cache@v4
       with:
         path: ~/.cache/ccache
-        key: ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v2-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/**/*.cmake', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
+        key: ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v3-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-${{ hashFiles('GeneralsMD/Code/CMakeLists.txt', 'GeneralsMD/Code/Tools/vendor.sh', 'GeneralsMD/Code/**/*.cmake', 'GeneralsMD/Code/**/*.h', 'GeneralsMD/Code/**/*.cpp', 'GeneralsMD/Code/**/*.c') }}
         restore-keys: |
-          ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v2-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-
+          ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v3-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}-
 
     - name: Prepare compiler cache
       if: inputs.with-ccache == 'true'
@@ -183,7 +205,7 @@ runs:
         export CCACHE_COMPILERCHECK=content
         mkdir -p "${CCACHE_DIR}"
         echo "ccache cache-hit: ${{ steps.ccache-cache.outputs.cache-hit }}"
-        echo "ccache key prefix: ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v2-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}"
+        echo "ccache key prefix: ccache-android-${{ inputs.renderer-backend }}-rel-cxx17-v3-${{ runner.os }}-${{ inputs.android-abi }}-ndk${{ inputs.ndk-version }}"
         ccache --version
         ccache --show-config
         ccache --show-stats

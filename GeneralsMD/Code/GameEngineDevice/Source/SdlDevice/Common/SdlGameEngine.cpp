@@ -38,6 +38,7 @@
 #include "GraphicsBackend.h"
 #include "MilesAudioDevice/MilesAudioManager.h"
 #include "Common/GlobalData.h"		// -nodevice picks the radar, as on Windows
+#include "Common/FramePacer.h"		// the panel's rate, and forgetting the schedule across a pause
 #include "Common/WindowMode.h"
 #include "Win32Device/Common/HeadlessRadar.h"
 #include "W3DDevice/Common/W3DFunctionLexicon.h"
@@ -55,6 +56,7 @@
 #ifdef __ANDROID__
 #include "Common/DeviceInsets.h"
 #include "GameClient/Display.h"
+#include "GameClient/TouchUI.h"
 #include <jni.h>
 #endif
 
@@ -62,6 +64,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static void publishDisplayRefresh( SDL_Window *window );	// below, beside serviceWindowsOS
 
 // The platform's surface-event counter (SdlSurfaceEvents.h).  Defined here rather than in the
 // Android block because this file is compiled for every renderer: a backend that caches surface
@@ -234,6 +238,7 @@ static void sizeWindow( Int mode, Int width, Int height, const MonitorRect &scre
 	}
 	SDL_SetWindowPosition( window, x, y );
 
+
 	int pixelWidth = 0, pixelHeight = 0;
 	SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
 	DEBUG_LOG(( "SdlGameEngine: mode %d at %dx%d, %dx%d points at a density of %.2f; the window is %dx%d pixels\n",
@@ -394,6 +399,7 @@ Bool SdlGameEngine::createWindow( void )
 		m_request.windowed ? "windowed" : "fullscreen", m_request.borderless ? ", borderless" : "",
 		m_request.hidden ? ", hidden" : "" ));
 
+	publishDisplayRefresh( m_window );      // the pacer asks for the panel's rate once there is a window
 	s_titledWindow = m_window;
 	TheApplicationWindowTitleHook = setTitleOfWindow;
 	setSdlMessageBoxOwner( m_window );
@@ -546,6 +552,7 @@ Bool SdlGameEngine::createWindowAndroid( void )
 		return FALSE;
 	}
 
+	publishDisplayRefresh( m_window );      // the pacer asks for the panel's rate once there is a window
 	int pixelWidth = 0, pixelHeight = 0;
 	SDL_GetWindowSizeInPixels( m_window, &pixelWidth, &pixelHeight );
 	{
@@ -753,6 +760,9 @@ static void enterBackground( void )
 	if (TheGameLogic != NULL && TheGameLogic->isInMultiplayerGame())
 		setMatchKeepAlive( TRUE );
 	SdlGpuFrame_SetWindowSuspended( true );
+	/* Nothing is presented for as long as this lasts, so the pacer's grid is over: a deadline from before
+	   the pause either expires at once (a burst) or holds the first picture back. */
+	FramePacer_ResetTiming( "the app went to the background" );
 	DEBUG_LOG(( "SdlGameEngine: in the background%s\n", s_pausedForBackground ? ", the match paused" : "" ));
 }
 
@@ -770,6 +780,8 @@ static void enterForeground( void )
 			TheGameLogic->setGamePaused( FALSE );
 	}
 	restoreAudio();
+	publishDisplayRefresh( NULL );          // the panel may be a different one, or in another mode
+	FramePacer_ResetTiming( "the app came back to the foreground" );
 	DEBUG_LOG(( "SdlGameEngine: in the foreground\n" ));
 }
 
@@ -852,11 +864,11 @@ static void updateDeviceInsets( SDL_Window *window )
 		insets.bottom = toGameUp( windowHeight - safe.y - safe.h, gameHeight, windowHeight );
 	}
 
+        int pixelWidth = 0, pixelHeight = 0;
+        SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
 	insets.keyboardTop = -1;
 	if (!s_keyboardShown)
 		return;
-	int pixelWidth = 0, pixelHeight = 0;
-	SDL_GetWindowSizeInPixels( window, &pixelWidth, &pixelHeight );
 	const int keyboard = androidKeyboardPixels();
 	if (keyboard < 0 || pixelHeight <= 0)
 		insets.keyboardTop = gameHeight / 2;		// ponytail: Android gave no height, so half the screen is a guess
@@ -867,6 +879,22 @@ static void updateDeviceInsets( SDL_Window *window )
 	}
 }
 #endif
+
+/* The panel's rate, for the engine's pacer (Common/FramePacer.h): it never sets a rate, it says whether
+         the display or the cap is what paces this title, and it names the rate in the pacing report.  0 means
+         SDL would not answer, and the pacer then paces on its own grid and assumes nothing about the panel. */
+static void publishDisplayRefresh( SDL_Window *window )
+{
+	SDL_DisplayID display = window != NULL ? SDL_GetDisplayForWindow( window ) : SDL_GetPrimaryDisplay();
+	/* SDL_GetDesktopDisplayMode answers the display's own mode, which is what the panel runs at
+	   and what this tree already uses elsewhere (SdlDisplays.cpp); a borderless full-screen
+	   window is that mode. */
+	const SDL_DisplayMode *mode = display != 0 ? SDL_GetDesktopDisplayMode( display ) : NULL;
+	const double hz = mode != NULL ? (double)mode->refresh_rate : 0.0;
+	FramePacer_SetDisplayRefresh( hz > 0.0 ? hz : 0.0 );
+	if ( hz > 0.0 )
+		DEBUG_LOG(( "SdlGameEngine: the display runs at %.2f Hz\n", hz ));
+}
 
 /* WinMain's window procedure, for the messages that are not input (input is C3's):
 	 - closing the window (WM_CLOSE) asks the game to quit the way its menus do, with
@@ -939,6 +967,14 @@ void SdlGameEngine::serviceWindowsOS( void )
 			case SDL_EVENT_WINDOW_FOCUS_GAINED:
 				restoreAudio();
 				setIsActive( TRUE );
+				break;
+
+			case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+			case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+				// The window moved to another panel, or this one's mode changed: the refresh rate is part of the
+				// pacer's schedule, so the schedule starts again on the new answer.
+				publishDisplayRefresh( m_window );
+				FramePacer_ResetTiming( "the display changed" );
 				break;
 
 			case SDL_EVENT_WINDOW_FOCUS_LOST:

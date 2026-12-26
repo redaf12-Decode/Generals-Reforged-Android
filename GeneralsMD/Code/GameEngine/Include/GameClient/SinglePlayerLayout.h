@@ -79,10 +79,15 @@ namespace SinglePlayerLayout
 		const Int x0 = CARDS_LEFT + side * ( SIDE_WIDTH + SIDE_GAP );
 		return rect( x0, BODY_TOP, x0 + SIDE_WIDTH, BODY_TOP + 24 );
 	}
-	inline IRegion2D card( Int side, Int slot )
+	/// a mod's set may enable a fourth general a side (ShockWave's Ironside, Leang and Deathstrike): its
+	/// cards share the side's width at the full height, the narrower portrait cropped taller
+	const Int MOST_CARDS_PER_SIDE = 4;
+	const Int CARD_PORTRAIT_HEIGHT = CARD_WIDTH - 2 * CARD_PORTRAIT_INSET;	///< the three a side's square
+	inline IRegion2D card( Int side, Int slot, Int cardsPerSide = CARDS_PER_SIDE )
 	{
-		const Int x0 = sideHead( side ).lo.x + slot * ( CARD_WIDTH + CARD_GAP );
-		return rect( x0, CARDS_TOP, x0 + CARD_WIDTH, CARDS_TOP + CARD_HEIGHT );
+		const Int width = ( SIDE_WIDTH - ( cardsPerSide - 1 ) * CARD_GAP ) / cardsPerSide;
+		const Int x0 = sideHead( side ).lo.x + slot * ( width + CARD_GAP );
+		return rect( x0, CARDS_TOP, x0 + width, CARDS_TOP + CARD_HEIGHT );
 	}
 
 	const IRegion2D DOSSIER_NAME = { { 60, 424 }, { 612, 472 } };
@@ -129,9 +134,12 @@ namespace SinglePlayerLayout
 
 	/** Rings that would come closer than gap are pushed apart along the line between them, kept 16
 		* in from the box's edge; a ring that moved keeps a leader line to its station (the caller's).
-		* The design's spread, step for step: at most 120 rounds, stopping on the first quiet one. */
-	inline void spreadRings( std::vector< Real > &x, std::vector< Real > &y, const IRegion2D &box, Real gap = (Real)RING_GAP )
+		* The design's spread, step for step: at most 120 rounds, stopping on the first quiet one.  A ring
+		* under one of keepOut (the boxes drawn over the map's foot) goes up to clear its top. */
+	inline void spreadRings( std::vector< Real > &x, std::vector< Real > &y, const IRegion2D &box, Real gap = (Real)RING_GAP,
+		const std::vector< IRegion2D > &keepOut = std::vector< IRegion2D >() )
 	{
+		const Real clearance = (Real)( RING_RADIUS + 4 );
 		const size_t n = x.size();
 		for( Int round = 0; round < 120; round++ )
 		{
@@ -164,6 +172,15 @@ namespace SinglePlayerLayout
 				const Real ly = (Real)( box.lo.y + 16 ), hy = (Real)( box.hi.y - 16 );
 				x[ k ] = x[ k ] < lx ? lx : x[ k ] > hx ? hx : x[ k ];
 				y[ k ] = y[ k ] < ly ? ly : y[ k ] > hy ? hy : y[ k ];
+				for( size_t cover = 0; cover < keepOut.size(); cover++ )
+				{
+					const IRegion2D &r = keepOut[ cover ];
+					if( x[ k ] > r.lo.x - clearance && x[ k ] < r.hi.x + clearance && y[ k ] > r.lo.y - clearance && y[ k ] < r.hi.y + clearance )
+					{
+						y[ k ] = r.lo.y - clearance;
+						moved = TRUE;
+					}
+				}
 			}
 			if( !moved )
 				break;
@@ -187,12 +204,13 @@ namespace SinglePlayerLayout
 		return rect( (Int)floor( x + 0.5f ), LADDER_TOP, (Int)floor( x + w + 0.5f ), LADDER_BOTTOM );
 	}
 
-	/// ChallengeMode.ini's personas (0 to 9, Leang last): the cards' order under USA, CHINA and GLA
-	const Int CHALLENGE_PERSONAS = 10;
+	/// ChallengeMode.ini's personas (0 to 9, Leang last in retail; 10 and 11 a mod's): the cards' order
+	/// under USA, CHINA and GLA, the fourth only for a set that enables it
+	const Int CHALLENGE_PERSONAS = 12;
 	const Int LEANG = 9;
 	inline Int sidePersona( Int side, Int slot )
 	{
-		static const Int order[ SIDES ][ CARDS_PER_SIDE ] = { { 0, 3, 5 }, { 2, 4, 7 }, { 1, 6, 8 } };
+		static const Int order[ SIDES ][ MOST_CARDS_PER_SIDE ] = { { 0, 3, 5, 11 }, { 2, 4, 7, 9 }, { 1, 6, 8, 10 } };
 		return order[ side ][ slot ];
 	}
 
@@ -204,7 +222,8 @@ namespace SinglePlayerLayout
 		static const Real at[ CHALLENGE_PERSONAS ][ 3 ] =
 		{
 			{ -95.4f, 29.8f, 1 }, { 0, 0, 0 }, { 104.1f, 30.7f, 1 }, { -69.0f, 44.4f, 1 }, { 117.0f, 36.7f, 1 },
-			{ -122.2f, 37.5f, 1 }, { 13.2f, 32.9f, 1 }, { 116.4f, 39.9f, 1 }, { 0, 0, 0 }, { 103.8f, 36.1f, 1 }
+			{ -122.2f, 37.5f, 1 }, { 13.2f, 32.9f, 1 }, { 116.4f, 39.9f, 1 }, { 0, 0, 0 }, { 103.8f, 36.1f, 1 },
+			{ 0, 0, 0 }, { -79.0f, 35.1f, 1 }		// ShockWave's Deathstrike nowhere, Ironside at Fort Bragg
 		};
 		if( persona < 0 || persona >= CHALLENGE_PERSONAS || at[ persona ][ 2 ] == 0 )
 			return FALSE;
@@ -219,9 +238,15 @@ namespace SinglePlayerLayout
 		static const char *keys[ CHALLENGE_PERSONAS ] =
 		{
 			"GUI:SPArmyAirForce", "GUI:SPArmyToxin", "GUI:SPArmyNuke", "GUI:SPArmySuperweapon", "GUI:SPArmyTank",
-			"GUI:SPArmyLaser", "GUI:SPArmyStealth", "GUI:SPArmyInfantry", "GUI:SPArmyDemolition", "GUI:SPFinalBattle"
+			"GUI:SPArmyLaser", "GUI:SPArmyStealth", "GUI:SPArmyInfantry", "GUI:SPArmyDemolition", "GUI:SPFinalBattle",
+			"GUI:SPArmySalvage", "GUI:SPArmyArmor"
 		};
 		return persona >= 0 && persona < CHALLENGE_PERSONAS ? keys[ persona ] : "GUI:SPArmyAirForce";
+	}
+	/// on a card: a set that gives Leang a card plays her Special Weapons army, not the final battle
+	inline const char *cardArmyKey( Int persona )
+	{
+		return persona == LEANG ? "GUI:SPArmySpecialWeapons" : armyKey( persona );
 	}
 
 	const IRegion2D CHALLENGE_BACK = { { 60, KEYS_TOP }, { 270, KEYS_BOTTOM } };
@@ -278,22 +303,13 @@ namespace SinglePlayerLayout
 	const Int REPLAY_FACT_PITCH = 54;
 	const Int REPLAY_PLAYERS_TOP = 628;
 	const Int REPLAY_PLAYER_ROW = 34;				///< at eight seats; more share the height to the foot
-	/** Touch mode's fitted body (about 0.82 of 1080 on a landscape phone) draws every label and value
-		* at the 13 dp floor, two lines of about 70 px a fact: a fact's pitch there is 92, and the replay's
-		* preview gives up the height the two rows of facts take over the players' head.  ponytail: one
-		* number for the phones' fit, where the fit and the dp both follow the height; a 4:3 tablet's
-		* narrower fit wants the pitch from the fonts. */
-	const Int TOUCH_FACT_PITCH = 92;
-	const Int REPLAY_FACTS_TOP_TOUCH = REPLAY_PLAYERS_TOP - 2 * TOUCH_FACT_PITCH - 8;
-	const IRegion2D REPLAY_PREVIEW_TOUCH = { { 1268, 192 }, { 1860, REPLAY_FACTS_TOP_TOUCH - 20 } };
-	/// a fact's cell: three a row, 54 apart (touch: TOUCH_FACT_PITCH apart, over the players' head)
-	inline IRegion2D replayFact( Int index, Bool touch = FALSE )
+	/// a fact's cell: three a row, 54 apart
+	inline IRegion2D replayFact( Int index )
 	{
 		const Int w = ( RIGHT - REPLAY_DETAILS_LEFT ) / 3;
-		const Int pitch = touch ? TOUCH_FACT_PITCH : REPLAY_FACT_PITCH;
 		const Int x0 = REPLAY_DETAILS_LEFT + ( index % 3 ) * w;
-		const Int y0 = ( touch ? REPLAY_FACTS_TOP_TOUCH : REPLAY_FACTS_TOP ) + ( index / 3 ) * pitch;
-		return rect( x0, y0, x0 + w - 12, y0 + pitch - 8 );
+		const Int y0 = REPLAY_FACTS_TOP + ( index / 3 ) * REPLAY_FACT_PITCH;
+		return rect( x0, y0, x0 + w - 12, y0 + REPLAY_FACT_PITCH - 8 );
 	}
 	/// the players stand in one column up to eight seats, in two past that (32 seats: 16 rows of 18)
 	inline Int replayPlayerColumns( Int seats ) { return seats > 8 ? 2 : 1; }
@@ -338,7 +354,7 @@ namespace SinglePlayerLayout
 	const IRegion2D SAVE_LIST = { { LEFT, 162 }, { SAVE_LIST_RIGHT, 162 + SAVE_ROWS * SAVE_ROW_HEIGHT } };
 	const Int SAVE_ROW_RIGHT = 1160;
 	const Int SAVE_SCROLL_X = 1164;
-	const Int SAVE_LEGEND_TOP = 894;				///< two lines, 26 apart (the desktop's; touch draws the box's list)
+	const Int SAVE_LEGEND_TOP = 894;				///< two lines, 26 apart
 
 	enum SaveColumn { SAVE_NAME, SAVE_CAMPAIGN, SAVE_MISSION, SAVE_KIND, SAVE_SAVED, SAVE_COLUMNS };
 	inline Column saveColumn( Int which, Int x0 = LEFT, Int x1 = SAVE_LIST_RIGHT )
@@ -354,19 +370,6 @@ namespace SinglePlayerLayout
 		const Int ( *e )[ 3 ] = edges[ x1 - x0 < SAVE_LIST_RIGHT - LEFT ? 1 : 0 ];
 		return columnAcross( e[ which ][ 0 ], e[ which ][ 1 ], e[ which ][ 2 ] != 0, LEFT, SAVE_LIST_RIGHT, x0, x1 );
 	}
-	/// touch mode's columns: the five share x0 to x1 evenly, each left aligned, 16 in from the row's
-	/// ends and 12 apart, so the heads stand at even steps across the whole body
-	inline Column saveColumnEven( Int which, Int x0, Int x1 )
-	{
-		const Int in = 16, gap = 12;
-		const Real step = (Real)( x1 - x0 - 2 * in + gap ) / (Real)SAVE_COLUMNS;
-		Column c;
-		c.left = x0 + in + (Int)floor( which * step + 0.5f );
-		c.right = x0 + in + (Int)floor( ( which + 1 ) * step + 0.5f ) - gap;
-		c.alignRight = FALSE;
-		return c;
-	}
-
 	const Int SAVE_DETAILS_LEFT = 1200;
 	const IRegion2D SAVE_DETAILS_NAME = { { 1200, 124 }, { 1860, 154 } };
 	const IRegion2D SAVE_DETAILS_CAMPAIGN = { { 1200, 160 }, { 1860, 182 } };

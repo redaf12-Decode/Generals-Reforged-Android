@@ -59,6 +59,7 @@
 #include "GameLogic/DayNightCycle.h"
 #include "GameLogic/GameLogic.h"		// for real-time frame
 #include "GameLogic/GhostObject.h"
+#include "GameClient/LoadScreen.h"
 #include "GameLogic/PartitionManager.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
@@ -284,7 +285,6 @@ enum ACBits
 	MAINTAIN_FRAME_ACROSS_STATES2,
 	MAINTAIN_FRAME_ACROSS_STATES3,
 	MAINTAIN_FRAME_ACROSS_STATES4,
-	PREATTACK_RESTARTS,
 };
 
 static const char *ACBitsNames[] =
@@ -299,7 +299,6 @@ static const char *ACBitsNames[] =
 	"MAINTAIN_FRAME_ACROSS_STATES2",
 	"MAINTAIN_FRAME_ACROSS_STATES3",
 	"MAINTAIN_FRAME_ACROSS_STATES4",
-	"PREATTACK_RESTARTS",
 
 	NULL
 };
@@ -1126,12 +1125,6 @@ W3DModelDrawModuleData::W3DModelDrawModuleData() :
 	m_stabilizedTurretPitch(false),
 	m_barrelArtPitch(0.0f),
 	m_landingGearUpHeight(0.0f),
-	m_quadMaxTilt(0.0f),
-	m_quadTiltGravity(400.0f),
-	m_quadTiltDrag(1.0f),
-	m_quadTiltTime(DurationFramesReal::fromRaw(120.0f)),
-	m_quadYawTime(DurationFramesReal::fromRaw(300.0f)),
-	m_quadMaxDiveTilt(0.0f),
 #ifdef CACHE_ATTACH_BONE
 	m_attachToDrawableBoneOffsetValid(false),
 #endif
@@ -1194,6 +1187,8 @@ void W3DModelDrawModuleData::validateStuffForTimeAndWeather(const Drawable* draw
 			continue;
 
 		c_it->validateStuff(NULL, draw->getScale(), m_extraPublicBones);
+		// a building's states cost the load up to a quarter second together; a picture between them
+		LoadScreen::pump();
 	}
 
 	for (TransitionMap::iterator t_it = m_transitionMap.begin(); t_it != m_transitionMap.end(); ++t_it)
@@ -1231,6 +1226,16 @@ void W3DModelDrawModuleData::validateStuffForTimeAndWeather(const Drawable* draw
 W3DModelDrawModuleData::~W3DModelDrawModuleData()
 {
 	m_conditionStateMap.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DModelDrawModuleData::appendModelNames( std::vector<AsciiString> &names ) const
+{
+	for( ModelConditionVector::const_iterator it = m_conditionStates.begin(); it != m_conditionStates.end(); ++it )
+	{
+		if( !it->m_modelName.isEmpty() )
+			names.push_back( it->m_modelName );
+	}
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1331,12 +1336,6 @@ void W3DModelDrawModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "BarrelArtPitch",	INI::parseAngleReal, NULL, offsetof(W3DModelDrawModuleData, m_barrelArtPitch) },
 		{ "LandingGearSubObject",	INI::parseAsciiString, NULL, offsetof(W3DModelDrawModuleData, m_landingGearSubObject) },
 		{ "LandingGearUpHeight",	INI::parseReal, NULL, offsetof(W3DModelDrawModuleData, m_landingGearUpHeight) },
-		{ "QuadMaxTilt",	INI::parseAngleReal, NULL, offsetof(W3DModelDrawModuleData, m_quadMaxTilt) },
-		{ "QuadTiltGravity",	INI::parseReal, NULL, offsetof(W3DModelDrawModuleData, m_quadTiltGravity) },
-		{ "QuadTiltDrag",	INI::parseReal, NULL, offsetof(W3DModelDrawModuleData, m_quadTiltDrag) },
-		{ "QuadTiltTime",	SPEED_FIELD( W3DModelDrawModuleData, m_quadTiltTime ) },
-		{ "QuadYawTime",	SPEED_FIELD( W3DModelDrawModuleData, m_quadYawTime ) },
-		{ "QuadMaxDiveTilt",	INI::parseAngleReal, NULL, offsetof(W3DModelDrawModuleData, m_quadMaxDiveTilt) },
 		{ "ParticlesAttachedToAnimatedBones",	INI::parseBool, NULL, offsetof(W3DModelDrawModuleData, m_particlesAttachedToAnimatedBones) },
 		{ "MinLODRequired",		INI::parseStaticGameLODLevel,	NULL,	offsetof(W3DModelDrawModuleData, m_minLODRequired) },
 		{ "ProjectileBoneFeedbackEnabledSlots", INI::parseBitString32, TheWeaponSlotTypeNames, offsetof(W3DModelDrawModuleData, m_projectileBoneFeedbackEnabledSlots) },
@@ -1857,7 +1856,7 @@ const ModelConditionInfo* W3DModelDrawModuleData::findBestInfo(const ModelCondit
 	unit's apparent owner's (TankSkin_seenPlayerIndex).  Inside the render's overlap window the object
 	may be changing or going away beside it, so the player comes from the copy taken at the sync point. */
 //-------------------------------------------------------------------------------------------------
-static Int ownerSkin( const Drawable *draw, const AsciiString &modelName )
+Int ownerSkin( const Drawable *draw, const AsciiString &modelName )
 {
 	if (TheGameInfo == NULL)
 		return 0;		// a mission: nobody wears a skin, so no owner to look up
@@ -1881,6 +1880,7 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_pauseAnimation = false;
 	m_curState = NULL;
 	forgetProjectileShown();
+	m_flashesHidden = FALSE;
 	m_hexColor = 0;
 	m_skin = 0;
 	m_renderObject = NULL;
@@ -1892,6 +1892,7 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_terrainDecalSizeX = 0.0f;
 	m_terrainDecalSizeY = 0.0f;
 	m_trackRenderObject = NULL;
+	m_wadedFrom.Set(0.0f, 0.0f, 0.0f);	// the map's corner, further than a stride from anyone
 	m_whichAnimInCurState = -1;
 	m_nextState = NULL;
 	m_nextStateAnimLoopDuration = NO_NEXT_DURATION;
@@ -1906,7 +1907,6 @@ W3DModelDraw::W3DModelDraw(Thing *thing, const ModuleData* moduleData) : DrawMod
 	m_groundMotionPos.zero();
 	m_groundMotionAngle = 0.0f;
 	m_groundMotionFrame = 0;
-	memset(&m_quad, 0, sizeof(m_quad));
 	m_ragdoll = NULL;
 	m_ragdollRefused = FALSE;
 	m_ragdollDying = FALSE;
@@ -2525,18 +2525,41 @@ void W3DModelDraw::adjustTransformMtx(Matrix3D& mtx) const
 }
 
 //-------------------------------------------------------------------------------------------------
+void W3DModelDraw::startDrawPass()
+{
+	s_headlightDrawn = TRUE;
+	s_nightDrawn = TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** FALSE when this draw starts an animation or a ragdoll, moves particle systems on its bones or puts
+	* up a light: those reach the asset manager, the random stream or a list all the models share. */
+//-------------------------------------------------------------------------------------------------
+Bool W3DModelDraw::canDrawInJob() const
+{
+	const W3DModelDrawModuleData* data = getW3DModelDrawModuleData();
+	const Drawable* draw = getDrawable();
+	if (m_renderObject == NULL || m_curState == NULL
+		|| data->m_attachToDrawableBone.isNotEmpty() || data->m_particlesAttachedToAnimatedBones || data->m_landingGearSubObject.isNotEmpty()
+		|| m_needRecalcBoneParticleSystems
+		|| m_pauseAnimation == draw->getShouldAnimate(data->m_animationsRequirePower)
+		|| (m_ragdollWanted && (m_ragdollDying || m_ragdoll != NULL)))
+		return FALSE;
+
+	const Bool isLit = (m_hasHeadlights && !m_hideHeadlights) || draw->getModelConditionFlags().test(MODELCONDITION_NIGHT);
+	if (isLit)
+		return FALSE;
+
+	const Bool startsNextAnim = m_nextState != NULL || (m_whichAnimInCurState != -1
+		&& (m_curState->m_animations[m_whichAnimInCurState].isIdleAnim() || testFlagBit(m_curState->m_flags, RESTART_ANIM_WHEN_COMPLETE)));
+	return !startsNextAnim || !isAnimationComplete(m_renderObject);
+}
+
+//-------------------------------------------------------------------------------------------------
 void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 {
 	// update whether or not we should be animating.
 	setPauseAnimation( !getDrawable()->getShouldAnimate(getW3DModelDrawModuleData()->m_animationsRequirePower) );
-
-	Matrix3D quadTransform;
-	if (getW3DModelDrawModuleData()->m_quadMaxTilt > 0.0f)
-	{
-		quadTransform = *transformMtx;
-		applyQuadAttitude(quadTransform);
-		transformMtx = &quadTransform;
-	}
 
 	Matrix3D scaledTransform;
 	if (getDrawable()->getInstanceScale() != 1.0f)
@@ -2645,14 +2668,11 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 	// A vehicle on a night map lights what is in front of it (lightHeadlights).  Drawable::draw has
 	// already returned for anything hidden, stealthed or under the shroud, so an enemy's lamps never
 	// show where the enemy does not.  Rooftop lamps on buildings and aircraft lights stay beams only.
-	s_headlightDrawn = TRUE;
 	if (m_hasHeadlights && !m_hideHeadlights && m_renderObject && !m_renderObject->Is_Hidden()
 		&& DX8Wrapper::Supports_Per_Pixel_Lighting() && !TheGlobalData->m_classicGraphics)
 	{
 		const Drawable* draw = getDrawable();
-		const Object* obj = draw->getObject();
-		if (!draw->isKindOf(KINDOF_STRUCTURE) && !draw->isKindOf(KINDOF_AIRCRAFT)
-			&& (obj == NULL || !obj->isEffectivelyDead()))
+		if (!draw->isKindOf(KINDOF_STRUCTURE) && !draw->isKindOf(KINDOF_AIRCRAFT) && !draw->isObjectDeadForDraw())
 		{
 			m_headlightPass = s_headlightPass;
 			if (!m_headlightQueued)
@@ -2666,7 +2686,6 @@ void W3DModelDraw::doDrawModule(const Matrix3D* transformMtx)
 	// What lights up at night throws light round it (pickNightLights), on the same terms: the NIGHT
 	// condition both a night map and the day and night cycle set, the Direct3D 11 frame, not Classic.
 	// A drawable's modules draw one after the other, so its second one finds its first's light last.
-	s_nightDrawn = TRUE;
 	// The cap keeps the list bounded should no frame pick it up.
 	if (m_renderObject && !m_renderObject->Is_Hidden() && getDrawable()->getModelConditionFlags().test(MODELCONDITION_NIGHT)
 		&& s_nightLit.size() < 4096 && RenderLighting::LightsPerPixel() && !TheGlobalData->m_classicGraphics)
@@ -2837,6 +2856,11 @@ static void setPosedCull(const RenderObjClass *robj, Bool posed)
 		s_posedCullModels.erase(it);
 }
 
+Bool W3DModelDraw::isCulledByPose(const RenderObjClass *robj)
+{
+	return std::find(s_posedCullModels.begin(), s_posedCullModels.end(), robj) != s_posedCullModels.end();
+}
+
 //-------------------------------------------------------------------------------------------------
 /** A culled model is not drawn, and drawing is what moves its animation on, so setting its transform
 	* again (which marks the hierarchy stale) and asking for a bone poses it at the current frame
@@ -2844,7 +2868,7 @@ static void setPosedCull(const RenderObjClass *robj, Bool posed)
 //-------------------------------------------------------------------------------------------------
 Bool W3DModelDraw::getPosedBoundingSphere(RenderObjClass *robj, SphereClass &sphere)
 {
-	if (std::find(s_posedCullModels.begin(), s_posedCullModels.end(), robj) == s_posedCullModels.end())
+	if (!isCulledByPose(robj))
 		return FALSE;
 
 	const Int parts = robj->Get_Num_Sub_Objects();
@@ -3006,136 +3030,6 @@ UnsignedInt W3DModelDraw::stepGroundMotion(Real& forward, Real& turn)
 }
 
 //-------------------------------------------------------------------------------------------------
-/** Draws the model flying as a quadcopter, whatever moves it (QuadMaxTilt in the Draw block). The
-	* Alpagu's drone is a shell on a Bezier path with no locomotor to lean it, so the attitude comes
-	* from where the drawable went from one logic frame to the next, and the logic never sees it.
-	*
-	* A quad holds itself up by tilting its rotors' push: the body leans toward the horizontal push it
-	* needs, which is the acceleration plus what holds the speed against the air (QuadTiltDrag times
-	* the speed), set against the pull that keeps it up (QuadTiltGravity), and clamped at QuadMaxTilt.
-	* So it dips its nose as it sets off, keeps it down at speed, lifts it braking and banks into a
-	* sideways pull; diving, the nose follows the path down (QuadMaxDiveTilt). The nose turns to the heading while the drone moves sideways at all,
-	* and holds the last heading on a climb or a drop straight down. Speed, tilt and heading each ease
-	* in over their time, which is what keeps the shell's path, a straight line between 30 Hz samples,
-	* from reading as a snap. The tilt is worked out in the world and read in the body's frame, so a
-	* nose still coming round turns part of the forward lean into a bank, as a real quad's does. */
-//-------------------------------------------------------------------------------------------------
-void W3DModelDraw::applyQuadAttitude(Matrix3D& mtx)
-{
-	const W3DModelDrawModuleData* d = getW3DModelDrawModuleData();
-	const Coord3D* pos = getDrawable()->getPosition();
-	const UnsignedInt now = TheGameLogic->getFrame();
-	const UnsignedInt MAX_GAP = 4;							// logic frames; past a longer gap (a hitch) the speed is taken fresh
-	const Real MIN_HEADING_SPEED = 10.0f;			// per second; slower than this sideways, the nose holds its heading
-
-	if (now != m_quad.frame)
-	{
-		const UnsignedInt frames = now - m_quad.frame;
-		if (m_quad.frame == 0)
-		{
-			// first sight: no motion known yet, so level and facing the way the logic left it
-			m_quad.velX = m_quad.velY = m_quad.velZ = 0.0f;
-			m_quad.leanX = m_quad.leanY = 0.0f;
-			m_quad.yaw = mtx.Get_Z_Rotation();
-			m_quad.velKnown = false;
-		}
-		else
-		{
-			const Real perSecond = (Real)LOGICFRAMES_PER_GAME_SECOND / (Real)frames;
-			const Real ease = d->m_quadTiltTime > (Real)frames ? (Real)frames / d->m_quadTiltTime : 1.0f;
-			const Real rawX = (pos->x - m_quad.pos.x) * perSecond;
-			const Real rawY = (pos->y - m_quad.pos.y) * perSecond;
-			const Real rawZ = (pos->z - m_quad.pos.z) * perSecond;
-			Real velX, velY, pushX, pushY;
-			if (!m_quad.velKnown || frames > MAX_GAP)
-			{
-				// the speed straight off the step, and no acceleration read into it: the whole speed
-				// counted as one frame's change would dip the nose to the limit for nothing
-				velX = rawX;
-				velY = rawY;
-				m_quad.velZ = rawZ;
-				pushX = d->m_quadTiltDrag * velX;
-				pushY = d->m_quadTiltDrag * velY;
-				m_quad.velKnown = true;
-			}
-			else
-			{
-				velX = m_quad.velX + (rawX - m_quad.velX) * ease;
-				velY = m_quad.velY + (rawY - m_quad.velY) * ease;
-				m_quad.velZ += (rawZ - m_quad.velZ) * ease;
-				pushX = (velX - m_quad.velX) * perSecond + d->m_quadTiltDrag * velX;
-				pushY = (velY - m_quad.velY) * perSecond + d->m_quadTiltDrag * velY;
-			}
-			m_quad.velX = velX;
-			m_quad.velY = velY;
-
-			Real tiltX = 0.0f;
-			Real tiltY = 0.0f;
-			const Real push = sqrtf(pushX * pushX + pushY * pushY);
-			if (push > 0.001f && d->m_quadTiltGravity > 0.0f)
-			{
-				Real tilt = atan2f(push, d->m_quadTiltGravity);
-				if (tilt > d->m_quadMaxTilt)
-					tilt = d->m_quadMaxTilt;
-				tiltX = pushX * tilt / push;
-				tiltY = pushY * tilt / push;
-			}
-
-			// Coming down, the nose points down the path, a kamikaze's dive and not a hover's: the lean
-			// along the nose is raised to the path's angle under level, up to QuadMaxDiveTilt. It only
-			// ever raises it, so braking in a dive never lifts the nose. It fades in with the speed
-			// over the first MIN_HEADING_SPEED, so a drone all but standing still does not tip over,
-			// and has no gate on the sideways speed, which would drop the nose's lean in one step
-			// as a steep dive slowed through it.
-			const Real speed = sqrtf(velX * velX + velY * velY);
-			if (d->m_quadMaxDiveTilt > 0.0f && m_quad.velZ < 0.0f)
-			{
-				Real dive = atan2f(-m_quad.velZ, speed);
-				if (dive > d->m_quadMaxDiveTilt)
-					dive = d->m_quadMaxDiveTilt;
-				const Real fade = sqrtf(speed * speed + m_quad.velZ * m_quad.velZ) / MIN_HEADING_SPEED;
-				if (fade < 1.0f)
-					dive *= fade;
-				const Real noseX = cosf(m_quad.yaw);
-				const Real noseY = sinf(m_quad.yaw);
-				const Real along = tiltX * noseX + tiltY * noseY;
-				if (along < dive)
-				{
-					tiltX += (dive - along) * noseX;
-					tiltY += (dive - along) * noseY;
-				}
-			}
-			m_quad.leanX += (tiltX - m_quad.leanX) * ease;
-			m_quad.leanY += (tiltY - m_quad.leanY) * ease;
-
-			if (speed > MIN_HEADING_SPEED)
-			{
-				const Real yawEase = d->m_quadYawTime > (Real)frames ? (Real)frames / d->m_quadYawTime : 1.0f;
-				m_quad.yaw = normalizeAngle(m_quad.yaw + stdAngleDiff(atan2f(velY, velX), m_quad.yaw) * yawEase);
-			}
-		}
-		m_quad.pos = *pos;
-		m_quad.frame = now;
-	}
-
-	const Real c = cosf(m_quad.yaw);
-	const Real s = sinf(m_quad.yaw);
-	const Real pitch = m_quad.leanX * c + m_quad.leanY * s;		// toward the nose: nose down
-	const Real roll = m_quad.leanY * c - m_quad.leanX * s;		// toward the left side: left side down
-	const Vector3 at = mtx.Get_Translation();
-	// a uniform scale the drawable carries in (its instance matrix: the Beret's Kargu, drawn at the
-	// size of the one in his hands while it stands on the ground) survives the new attitude
-	const Real scale = mtx.Get_X_Vector().Length();
-	mtx.Make_Identity();
-	mtx.Set_Translation(at);
-	mtx.Rotate_Z(m_quad.yaw);
-	mtx.Rotate_Y(pitch);
-	mtx.Rotate_X(-roll);
-	if (fabs(scale - 1.0f) > 0.001f)
-		mtx.Scale(scale);
-}
-
-//-------------------------------------------------------------------------------------------------
 Real W3DModelDraw::getCurAnimDistanceCovered() const
 {
 	if (m_curState != NULL && m_whichAnimInCurState >= 0)
@@ -3245,18 +3139,7 @@ void ModelConditionInfo::WeaponBarrelInfo::setMuzzleFlashHidden(RenderObjClass *
 			 retail one, is the same part as below. */
 		if (fullObject->Class_ID() == RenderObjClass::CLASSID_HLOD && ((HLodClass *)fullObject)->Get_LOD_Count() > 1)
 		{
-			HLodClass *hlod = (HLodClass *)fullObject;
-			for (Int lod = 0; lod < hlod->Get_LOD_Count(); ++lod)
-			{
-				for (Int i = 0; i < hlod->Get_Lod_Model_Count(lod); ++i)
-				{
-					if (hlod->Get_Lod_Model_Bone(lod, i) == m_muzzleFlashBone)
-					{
-						hlod->Peek_Lod_Model(lod, i)->Set_Hidden(hide);
-						break;
-					}
-				}
-			}
+			((HLodClass *)fullObject)->Set_First_Model_On_Bone_Hidden(m_muzzleFlashBone, hide != FALSE);
 			return;
 		}
 
@@ -3337,6 +3220,7 @@ void W3DModelDraw::applyHideShowSubObjs(const std::vector<ModelConditionInfo::Hi
 	if (!m_renderObject)
 		return;
 
+	m_flashesHidden = FALSE;	// a part shown by name shows what hangs on its bone, a flash included
 	if (!vec->empty())
 	{
 		for (std::vector<ModelConditionInfo::HideShowSubObjInfo>::const_iterator it = vec->begin(); it != vec->end(); ++it)
@@ -3371,6 +3255,29 @@ void W3DModelDraw::stopClientParticleSystems()
 		}
 	}
 	m_particleSystemIDs.clear();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Nothing picks it: an order given on a wreck is given on the ground.  And a plane that is down, still
+	* burning, draws no vapour off its wing tips. */
+void W3DModelDraw::leaveObject()
+{
+	const char *const VAPOUR = "Contrail";
+	if (m_renderObject)
+		m_renderObject->Set_Collision_Type(0);
+	for (const ParticleSysTrackerType &tracked : m_particleSystemIDs)
+	{
+		ParticleSystem *system = TheParticleSystemManager->findParticleSystem(tracked.id);
+		if (system && strstr(system->getTemplate()->getName().str(), VAPOUR))
+			system->destroy();
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::returnToScene()
+{
+	if (m_renderObject && m_renderObject->Peek_Scene() == NULL && W3DDisplay::m_3DScene)
+		W3DDisplay::m_3DScene->Add_Render_Object(m_renderObject);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3490,6 +3397,7 @@ void W3DModelDraw::handleClientRecoil()
 	const W3DModelDrawModuleData* d = getW3DModelDrawModuleData();
 
 	// do recoil, if any
+	Bool flashesHidden = TRUE;
 	for (int wslot = 0; wslot < WEAPONSLOT_COUNT; ++wslot)
 	{
 		if (!m_curState->m_hasRecoilBonesOrMuzzleFlashes[wslot])
@@ -3507,7 +3415,9 @@ void W3DModelDraw::handleClientRecoil()
 			{
 				Bool hidden = recoils[i].m_state != WeaponRecoilInfo::RECOIL_START;
 				//DEBUG_LOG(("adjust muzzleflash %08lx for Draw %08lx state %s to %d at frame %d\n",subObjToHide,this,m_curState->m_description.str(),hidden?1:0,TheGameLogic->getFrame()));
-				barrels[i].setMuzzleFlashHidden(m_renderObject, hidden);
+				if (!hidden || !m_flashesHidden)
+					barrels[i].setMuzzleFlashHidden(m_renderObject, hidden);
+				flashesHidden = flashesHidden && hidden;
 			}
 
 			const Real TINY_RECOIL = ConvertRetailPerFrameRate(0.01f);
@@ -3573,6 +3483,7 @@ void W3DModelDraw::handleClientRecoil()
 			}
 		}
 	}
+	m_flashesHidden = flashesHidden;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3922,9 +3833,31 @@ static Bool beamOf(RenderObjClass* robj, const char* name, Vector3& origin, Vect
 	return TRUE;
 }
 
-Bool W3DModelDraw::headlightBeam(Vector3& origin, Vector3& direction, Real& reach) const
+// The light reaches two and a half beam meshes (the Humvee's is 39 units, so about 100), and its
+// cone opens 32 degrees either side of the beam, which takes in both lamps' spread.  The beam
+// meshes do not agree on their pitch (the Humvee's leans up), so the light keeps only their
+// heading and dips a fixed 11 degrees from it, onto the ground in front.
+Bool W3DModelDraw::headlightOf(RenderObjClass* model, float light[8])
 {
-	return beamOf(m_renderObject, "HEADLIGHT", origin, direction, reach);
+	const Real CONE_EDGE_COS = 0.85f;
+	const Real REACH_PER_BEAM = 2.5f;
+	const Real TILT_DOWN = 0.2f;
+
+	Vector3 origin, direction;
+	Real beam;
+	if (!beamOf(model, "HEADLIGHT", origin, direction, beam))
+		return FALSE;
+	direction.Z = 0.0f;
+	if (direction.Length2() < 1e-4f)
+		return FALSE;	// a beam pointing straight up or down has no heading
+	direction.Normalize();
+	direction.Z = -TILT_DOWN;
+	direction.Normalize();
+	light[0] = origin.X; light[1] = origin.Y; light[2] = origin.Z;
+	light[3] = WWMath::Clamp(beam * REACH_PER_BEAM, 60.0f, 200.0f);
+	light[4] = direction.X; light[5] = direction.Y; light[6] = direction.Z;
+	light[7] = CONE_EDGE_COS;
+	return TRUE;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4159,7 +4092,7 @@ void W3DModelDraw::drawNightGlows(RenderInfoClass& /*rinfo*/)
 		PointGroupClass::Write_Billboard(range.Vertices + 4 * i, view, Vector3(light.glowX, light.glowY, light.glowZ),
 			light.glowSize, 0, colour, noGlow);
 	}
-	PointGroupClass::Insert_Sorted_Billboards(&range, count, texture, shader, false, false, true, false);
+	PointGroupClass::Insert_Sorted_Billboards(&range, count, texture, shader, false, RenderParticles::CARD_PLAIN, true, false);
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -4198,51 +4131,21 @@ void W3DModelDraw::lightHeadlights(const Vector3& cameraPosition)
 	}
 	std::sort(nearest.begin(), nearest.end());
 
-	// The light reaches two and a half beam meshes (the Humvee's is 39 units, so about 100), and its
-	// cone opens 32 degrees either side of the beam, which takes in both lamps' spread.  The beam
-	// meshes do not agree on their pitch (the Humvee's leans up), so the light keeps only their
-	// heading and dips a fixed 11 degrees from it, onto the ground in front.
-	const Real CONE_EDGE_COS = 0.85f;
-	const Real REACH_PER_BEAM = 2.5f;
-	const Real TILT_DOWN = 0.2f;
-
 	float lights[HEADLIGHT_SLOTS][8];
 	unsigned count = 0;
 	// a model whose beams give no light does not take a slot from the next one out
 	for (size_t i = 0; i < nearest.size() && count < HEADLIGHT_SLOTS; ++i)
-	{
-		Vector3 origin, direction;
-		Real beam;
-		if (!nearest[i].second->headlightBeam(origin, direction, beam))
-			continue;
-		direction.Z = 0.0f;
-		if (direction.Length2() < 1e-4f)
-			continue;	// a beam pointing straight up or down has no heading
-		direction.Normalize();
-		direction.Z = -TILT_DOWN;
-		direction.Normalize();
-		float* light = lights[count++];
-		light[0] = origin.X; light[1] = origin.Y; light[2] = origin.Z;
-		light[3] = WWMath::Clamp(beam * REACH_PER_BEAM, 60.0f, 200.0f);
-		light[4] = direction.X; light[5] = direction.Y; light[6] = direction.Z;
-		light[7] = CONE_EDGE_COS;
-	}
-	// A warm white lamp over the light the map's terrain is lit by: what a pixel the moon lit gains
-	// per unit of the lamp's light, channel by channel.  Divided by each channel of the moon alone,
-	// Dark Night's blue one (0.29, 0.39, 0.87 summed) turned the lit ground orange, so each channel
-	// is taken halfway towards the moon's mean.  The floor keeps a near black map from turning a
-	// lamp into a floodlight.
-	const Real LAMP[3] = { 1.6f, 1.48f, 1.25f };
+		if (headlightOf(nearest[i].second->m_renderObject, lights[count]))
+			++count;
+	// what a pixel the moon lit gains per unit of the lamp's light, channel by channel
 	const RGBColor& ambient = TheGlobalData->m_terrainAmbient[0];
 	const RGBColor& diffuse = TheGlobalData->m_terrainDiffuse[0];
 	const Real map[3] = { ambient.red + diffuse.red, ambient.green + diffuse.green, ambient.blue + diffuse.blue };
-	const Real mean = (map[0] + map[1] + map[2]) / 3.0f;
+	Real moon[3];
+	NightLights::lampBase(map, moon);
 	float gain[3];
 	for (Int c = 0; c < 3; ++c)
-	{
-		const Real moon = sqrtf((map[c] > 0.15f ? map[c] : 0.15f) * (mean > 0.15f ? mean : 0.15f));
-		gain[c] = LAMP[c] / moon;
-	}
+		gain[c] = NightLights::HEADLIGHT[c] / moon[c];
 	RenderLighting::SetHeadlights(&lights[0][0], count, gain);
 }
 
@@ -4337,15 +4240,10 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 			// he's already got one, you see
 			return;
 		} 
-		// check for allow-to-finish implicit transitions; a PREATTACK_RESTARTS animation also plays out
-		// before a transition from it (the Beret's last placing finishes before he stands up through
-		// KGU), and a state with no transition from it (walking, dying) still cuts it off
+		// check for allow-to-finish implicit transitions
 		else if (newState != m_curState &&
-							((newState->m_allowToFinishKey != NAMEKEY_INVALID &&
-								newState->m_allowToFinishKey == m_curState->m_transitionKey) ||
-							 (testFlagBit(m_curState->m_flags, PREATTACK_RESTARTS) &&
-								m_curState->m_transitionKey != NAMEKEY_INVALID && newState->m_transitionKey != NAMEKEY_INVALID &&
-								findTransitionForSig(buildTransitionSig(m_curState->m_transitionKey, newState->m_transitionKey)) != NULL)) &&
+							newState->m_allowToFinishKey != NAMEKEY_INVALID &&
+							newState->m_allowToFinishKey == m_curState->m_transitionKey &&
 							m_renderObject &&
 							!isAnimationComplete(m_renderObject))
 		{
@@ -4535,6 +4433,9 @@ void W3DModelDraw::setModelState(const ModelConditionInfo* newState)
 					}
 				}
    		}
+
+			if( obj == NULL && draw->isKeptWreck() )
+				m_renderObject->Set_Collision_Type( 0 );		// leaveObject's rule, for a model remade in new colours
 
 			// add render object to our scene
 			W3DDisplay::m_3DScene->Add_Render_Object(m_renderObject);
@@ -5080,21 +4981,57 @@ Int W3DModelDraw::getCurrentBonePositions(
 }
 
 //-------------------------------------------------------------------------------------------------
-void W3DModelDraw::reactToTransformChange( const Matrix3D* oldMtx, 
-																					 const Coord3D* oldPos, 
-																					 Real oldAngle )
-{
+static const Real SHORTEST_STRIDE = 4.0f;	///< a soldier's trail through snow is pressed a stride at a time: each press walks the same ridge again
 
-	// set the position of our render object
+/// a soldier leaves no track of his own but wades through lying snow
+static Bool wadesThroughSnow( const Drawable *draw )
+{
+	return TheTerrainRenderObject != NULL && TheTerrainRenderObject->snowLies() && draw->isKindOf(KINDOF_INFANTRY);
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::moveRenderObject()
+{
 	if( m_renderObject )
 	{
 		Matrix3D mtx = *getDrawable()->getTransformMatrix();
-		// a quad keeps flying off the view region too, or it shows level for a moment as it comes in
-		if (getW3DModelDrawModuleData()->m_quadMaxTilt > 0.0f)
-			applyQuadAttitude(mtx);
 		adjustTransformMtx(mtx);
 		m_renderObject->Set_Transform(mtx);
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool W3DModelDraw::leavesNothingBehind() const
+{
+	const Drawable *draw = getDrawable();
+	const Coord3D *pos = draw->getPosition();
+	if (m_trackRenderObject)
+	{
+		const Object *obj = draw->getObject();
+		if ( m_fullyObscuredByShroud || obj == NULL || obj->testStatus( OBJECT_STATUS_STEALTHED ) )
+			return m_trackRenderObject->isCapped();
+		Thing::CachePeek trackReadLeavesNoCache;
+		return !obj->isSignificantlyAboveTerrain() && m_trackRenderObject->isShortOfNextEdge(pos->x, pos->y);
+	}
+	return !wadesThroughSnow( draw ) || (Vector3(pos->x, pos->y, 0.0f) - m_wadedFrom).Length2() < sqr(SHORTEST_STRIDE);
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool W3DModelDraw::reactToTransformChangeInJob()
+{
+	// a bone to stand on is looked up once for all the drawables of a kind, on the first ask
+	if (getW3DModelDrawModuleData()->m_attachToDrawableBone.isNotEmpty() || !leavesNothingBehind())
+		return FALSE;
+	moveRenderObject();
+	return TRUE;
+}
+
+//-------------------------------------------------------------------------------------------------
+void W3DModelDraw::reactToTransformChange( const Matrix3D* oldMtx,
+																					 const Coord3D* oldPos,
+																					 Real oldAngle )
+{
+	moveRenderObject();
 
 	if (m_trackRenderObject)
 	{
@@ -5119,7 +5056,32 @@ void W3DModelDraw::reactToTransformChange( const Matrix3D* oldMtx,
 			m_trackRenderObject->addEdgeToTrack(pos->x, pos->y);
 		}
 	}
-} 
+	else if (wadesThroughSnow( getDrawable() ))
+	{
+		// seen by the tank's rules above
+		const Real BOOTS_HALF_WIDTH = 0.9f;	// narrower than a texel of the tracks it would break into dashes
+		const Real BOOTS_WEIGHT = 0.5f;			// half as deep as a tread, and snowed shut the sooner
+		const Real LONGEST_STRIDE = 10.0f;	// further is no walk: his first place on the map, or a jump
+		const Object *soldier = getDrawable()->getObject();
+		const Vector3 waded = m_wadedFrom;	// oldPos is the new place too (Drawable::flushPendingTransform)
+		const Coord3D* pos = getDrawable()->getPosition();
+		const Vector3 here(pos->x, pos->y, 0.0f);
+		const Real stride2 = (here - waded).Length2();
+		if (stride2 >= sqr(SHORTEST_STRIDE))
+		{
+			m_wadedFrom = here;
+			// a rider goes along at his vehicle's own place, and in the fog he counts as seen; the dead are thrown about
+			if (!m_fullyObscuredByShroud && soldier != NULL && !soldier->isEffectivelyDead() && !soldier->testStatus( OBJECT_STATUS_STEALTHED )
+					&& soldier->getContainedBy() == NULL && soldier->getLayer() == LAYER_GROUND
+					&& stride2 < sqr(LONGEST_STRIDE))
+			{
+				Thing::CachePeek wadeReadLeavesNoCache;
+				if (!soldier->isSignificantlyAboveTerrain())
+					TheTerrainRenderObject->pressSnow(waded, m_wadedFrom, BOOTS_HALF_WIDTH, BOOTS_WEIGHT);
+			}
+		}
+	}
+}
 
 //-------------------------------------------------------------------------------------------------
 /** R1, smooth motion (W3DSmoothMotion.h): on the first render pass after a logic tick, the transform the
@@ -5276,7 +5238,10 @@ Bool W3DModelDraw::handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelTo
 		recoil.m_state = WeaponRecoilInfo::RECOIL_START;
 		recoil.m_recoilRate = getW3DModelDrawModuleData()->m_initialRecoil;
 		if (info.m_muzzleFlashBone != 0)
+		{
 			info.setMuzzleFlashHidden(m_renderObject, false);
+			m_flashesHidden = FALSE;
+		}
 	}
 
 	return handled;
@@ -5287,22 +5252,11 @@ void W3DModelDraw::setAnimationLoopDuration(UnsignedInt numFrames)
 {
 	// A duration that lands on a transition (a PREATTACK state reached through one) is split between
 	// it and the state it leads to.  EA stretched the transition alone over all of it, and the real
-	// state then started at its natural rate just as the time ran out: the Alpagu's ten frame turn
-	// from the controller to kneeling took the whole 2.1 s and his drone placing showed 5 of its 45
-	// frames before the shot.  The split
+	// state then started at its natural rate just as the time ran out, so a short turn into a kneel
+	// took the whole preattack and the kneeling animation barely showed before the shot.  The split
 	// guesses from the first animation of each, as setAnimationCompletionTime always did.
 	UnsignedInt curFrames = numFrames;
 	m_nextStateAnimLoopDuration = NO_NEXT_DURATION;
-
-	// PREATTACK_RESTARTS: an animation that runs on past the preattack, through the shots, is started
-	// over at its own speed when the preattack begins instead of squeezed into it, so it keeps time
-	// with the shots (the Maroon Beret's Kargu placing: 3.7 s of three placings, one a shot, played
-	// whole inside the 1.4 s to the first one, and then held on its last frame)
-	if (m_curState != NULL && testFlagBit(m_curState->m_flags, PREATTACK_RESTARTS) && m_nextState == NULL)
-	{
-		adjustAnimation(m_curState, -1.0);
-		return;
-	}
 	if (m_curState != NULL && m_curState->m_transitionSig != NO_TRANSITION && m_curState->m_animations.size() > 0 &&
 			m_nextState != NULL && m_nextState->m_transitionSig == NO_TRANSITION && m_nextState->m_animations.size() > 0)
 	{
@@ -5542,6 +5496,7 @@ void W3DModelDraw::applySubObjectVec()
 	if (!m_renderObject)
 		return;
 
+	m_flashesHidden = FALSE;
 	if (!m_subObjectVec.empty())
 	{
 		for (std::vector<ModelConditionInfo::HideShowSubObjInfo>::const_iterator it = m_subObjectVec.begin(); it != m_subObjectVec.end(); ++it)

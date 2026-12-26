@@ -2,8 +2,8 @@
 // the Reforged bar with its commands as three staggered keyboard rows of six on a deck that hangs off the
 // radar box, the box cut to the map's own shape.  The pure half (where everything stands, which structure
 // the rows open with) and ControlBar's half: ControlBar.wnd's windows put on those rectangles after
-// layoutPanels' Classic pass, through placeWindowAt only, as the sidebar does, and the console's art
-// drawn under them.  Client only: nothing here reaches the logic.
+// layoutPanels' Classic pass, through placeWindowAt only, and the console's art drawn under them.
+// Client only: nothing here reaches the logic.
 // Distributed under the repository's GPL-3.0 terms; see LICENSE.md.
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
@@ -25,7 +25,6 @@
 #include "GameClient/ControlBar.h"
 #include "GameClient/ControlBarKeyGrid.h"
 #include "GameClient/ControlBarScheme.h"
-#include "GameClient/ControlBarSidebar.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
 #include "GameClient/DisplayStringManager.h"
@@ -37,8 +36,11 @@
 #include "GameClient/GameWindow.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GroupPanel.h"
+#include "GameClient/HotKey.h"
 #include "GameClient/Image.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/KeyboardMap.h"
+#include "GameClient/MetaEvent.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/Object.h"
 
@@ -62,9 +64,28 @@ void KeyGrid_glassForAspect( Real aspect, Int *width, Int *height )
 	*height = MAX( 1, REAL_TO_INT( (Real)KEY_GRID_GLASS_AREA / *width + 0.5f ) );
 }
 
+/// from the glass's right side to the Z row's at 1080: the box's rim 23, the spine 34, a gap 8, the Z row's
+/// stagger 75, five key pitches 500, a key 90 and the row's lip 10
+static const Real KEY_GRID_PAST_GLASS = 740.0f;
+/// the right console's painting at 1080 (hud_key_grid.py's Right piece)
+static const Real KEY_GRID_RIGHT_CONSOLE = 370.0f;
+/// as tall as the Reforged bar's radar ever gets, 232 at 200 percent: the squads' cards and the production
+/// list stand over the box and shrink with the room it leaves them
+static const Real KEY_GRID_TALLEST_GLASS = 464.0f;
+
+void KeyGrid_glassForSize( Real aspect, Int percent, Real areaWidth, Int *width, Int *height )
+{
+	KeyGrid_glassForAspect( aspect, width, height );
+	const Real room = areaWidth - KEY_GRID_PAST_GLASS - KEY_GRID_RIGHT_CONSOLE;
+	const Real most = MAX( 1.0f, MIN( 2.0f, MIN( room / *width, KEY_GRID_TALLEST_GLASS / *height ) ) );
+	const Real grow = 1.0f + ( most - 1.0f ) * ( MAX( 100, MIN( percent, 200 ) ) - 100 ) / 100.0f;
+	*width = REAL_TO_INT( *width * grow );
+	*height = REAL_TO_INT( *height * grow );
+}
+
 //-------------------------------------------------------------------------------------------------
 void KeyGridLayoutForScreen( Int screenWidth, Int screenHeight, const IRegion2D &area, Real scale, Real mapAspect,
-	KeyGridRects *out )
+	Int minimapSize, KeyGridRects *out )
 {
 	if( out == NULL )
 		return;
@@ -85,7 +106,9 @@ void KeyGridLayoutForScreen( Int screenWidth, Int screenHeight, const IRegion2D 
 
 	// mock_v21.py's v21(), number for number
 	Int gw, gh;
-	KeyGrid_glassForAspect( mapAspect, &gw, &gh );
+	KeyGrid_glassForSize( mapAspect, minimapSize, area.width() / scale, &gw, &gh );
+	out->glassWidth = gw;
+	out->glassHeight = gh;
 	const Real glassTop = 1064.0f - gh;
 	const Real bw = gw + 23.0f, boxTop = glassTop - 20.0f;
 	const Real sw = MAX( bw, 345.0f ), shelfTop = boxTop - 48.0f;
@@ -94,9 +117,6 @@ void KeyGridLayoutForScreen( Int screenWidth, Int screenHeight, const IRegion2D 
 	put( &out->glass, 5, glassTop, 5.0f + gw, 1064 );
 	put( &out->box, 0, boxTop, bw, 1080 );
 	put( &out->shelf, 0, shelfTop, sw, boxTop + 2.0f );
-	put( &out->signals, 11, shelfTop + 10.0f, 51.0f + 44.0f * ( KEY_GRID_SIGNAL_KEYS - 1 ), shelfTop + 40.0f );
-	for( Int i = 0; i < KEY_GRID_SIGNAL_KEYS; i++ )
-		put( &out->signalKeys[ i ], 11.0f + 44.0f * i, shelfTop + 10.0f, 51.0f + 44.0f * i, shelfTop + 40.0f );
 	for( Int i = 0; i < KEY_GRID_SHELF_KEYS; i++ )
 		put( &out->shelfKeys[ i ], 156.0f + 46.0f * i, shelfTop + 9.0f, 200.0f + 46.0f * i, shelfTop + 43.0f );
 	put( &out->spine, sx0, shelfTop + 24.0f, sx1, 1080 );
@@ -283,6 +303,70 @@ static AsciiString mirrorKey( const ThingTemplate *thing )
 	std::string out( s, fake - s );
 	out += fake + 4;
 	return AsciiString( out.c_str() );
+}
+
+//-------------------------------------------------------------------------------------------------
+void ControlBar_commandSetPlaces( const CommandButton *const *commands, Int *places )
+{
+	readStructureFacts();
+	KeyGridSlot slots[ MAX_COMMANDS_PER_SET ];
+	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
+		keyGridSlotOf( commands[ slot ], &slots[ slot ] );
+	ControlBar_keyGridPlaces( slots, MAX_COMMANDS_PER_SET, places );
+}
+
+//-------------------------------------------------------------------------------------------------
+// The bar asks for these every frame, so they are kept until the key maps or the Windows layout change.
+static UnicodeString s_placeLabels[ COMMAND_PLACE_COUNT ];
+static Bool s_placeLabelsRead = FALSE;
+static UnsignedInt s_placeLabelsLayout = 0;
+
+void ControlBar_commandPlaceKeysChanged( void )
+{
+	s_placeLabelsRead = FALSE;
+}
+
+/// A record's key as short as a bar button shows it, a modifier by its first letter: "Q", "S+Q", "F5".
+static UnicodeString placeLabelOf( const MetaMapRec& rec )
+{
+	UnicodeString label;
+	if( rec.m_key == MK_NONE || rec.m_usableIn == COMMANDUSABLE_NONE )
+		return label;
+	label = BitTest( rec.m_modState, CTRL ) ? u"C+" : u"";
+	label.concat( BitTest( rec.m_modState, ALT ) ? u"A+" : u"" );
+	label.concat( BitTest( rec.m_modState, SHIFT ) ? u"S+" : u"" );
+	const WideChar cap[ 2 ] = { KeyboardMap_cap( (UnsignedByte)rec.m_key ), 0 };
+	if( cap[ 0 ] != 0 )
+	{
+		label.concat( cap );
+		return label;
+	}
+	for( const LookupListRec *key = KeyNames; key->name != NULL; ++key )
+		if( key->value == (Int)rec.m_key )
+		{
+			UnicodeString word;
+			word.translate( AsciiString( Hotkeys_chordText( HotkeyBinding( key->name, "NONE" ) ).c_str() ) );
+			label.concat( word );
+		}
+	return label;
+}
+
+UnicodeString ControlBar_commandPlaceLabel( Int place )
+{
+	if( place < 0 || place >= COMMAND_PLACE_COUNT || TheMetaMap == NULL )
+		return UnicodeString();
+	const UnsignedInt layout = KeyboardMap_layoutId();
+	if( !s_placeLabelsRead || layout != s_placeLabelsLayout )
+	{
+		s_placeLabelsRead = TRUE;
+		s_placeLabelsLayout = layout;
+		for( Int each = 0; each < COMMAND_PLACE_COUNT; each++ )
+			s_placeLabels[ each ].clear();
+		for( const MetaMapRec *rec = TheMetaMap->getFirstMetaMapRec(); rec != NULL; rec = rec->m_next )
+			if( rec->m_meta >= GameMessage::MSG_META_COMMAND_SLOT01 && rec->m_meta <= GameMessage::MSG_META_COMMAND_SLOT18 )
+				s_placeLabels[ rec->m_meta - GameMessage::MSG_META_COMMAND_SLOT01 ] = placeLabelOf( *rec );
+	}
+	return s_placeLabels[ place ];
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -502,7 +586,7 @@ Bool ControlBar::wantsKeyGridLayout( void ) const
 	// the windows are looked up after initWindows' first layout; update() lays Key Grid out after
 	if( m_rightHUDWindow == NULL || m_contextParent[ CP_COMMAND ] == NULL || m_contextParent[ CP_MASTER ] == NULL )
 		return FALSE;
-	// observers and a defeated player keep the Reforged bar, as under the sidebar
+	// observers and a defeated player keep the Reforged bar
 	if( m_isObserverCommandBar )
 		return FALSE;
 	if( m_controlBarSchemeManager != NULL && m_controlBarSchemeManager->getCurrentSide().compareNoCase( "Observer" ) == 0 )
@@ -518,7 +602,7 @@ void ControlBar::getKeyGridRects( KeyGridRects *out ) const
 	const IRegion2D area = HudAreaForScreen( w, h, TheGlobalData ? TheGlobalData->m_hudWidth : (Int)HUD_WIDTH_FULL );
 	const Real aspect = m_radarFitHeight > 0.0f ? m_radarFitWidth / m_radarFitHeight : 0.0f;
 	// ControlBarUniformScale is 1.8 at 1080 (800x600 design units); the mockups are 1080 pixels
-	KeyGridLayoutForScreen( w, h, area, ControlBarUniformScale() / 1.8f, aspect, out );
+	KeyGridLayoutForScreen( w, h, area, ControlBarUniformScale() / 1.8f, aspect, m_radarFitSize, out );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -583,17 +667,16 @@ void ControlBar::layoutKeyGrid( void )
 	GameWindow *rowsBlock = barWindow( "ControlBarProBlockInputProduction" );
 	if( rowsBlock != NULL )
 	{
-		if( !m_sidebarBlockSaved )
+		if( !m_blockerSaved )
 		{
-			m_sidebarBlockEnabled = BitTest( rowsBlock->winGetStatus(), WIN_STATUS_ENABLED ) ? TRUE : FALSE;
-			m_sidebarBlockSaved = TRUE;
+			m_blockerEnabled = BitTest( rowsBlock->winGetStatus(), WIN_STATUS_ENABLED ) ? TRUE : FALSE;
+			m_blockerSaved = TRUE;
 		}
 		rowsBlock->winEnable( TRUE );
 		placeWindowAt( rowsBlock, moved( kg.rows, d ) );
 	}
 
-	// the shelf: Options, Beacon, Worker, Chat in the side's Key Grid art; the signal keys are
-	// updateSignalKeys'
+	// the shelf: Options, Beacon, Worker, Chat in the side's Key Grid art
 	for( Int i = 0; i < KEY_GRID_SHELF_KEYS; i++ )
 	{
 		placeWindowAt( barWindow( s_toolWindow[ i ] ), moved( kg.shelfKeys[ i ], d ) );
@@ -643,9 +726,9 @@ void ControlBar::layoutKeyGrid( void )
 	// The worker key stands on the shelf
 	static const char *const hiddenNames[] = { "ButtonIdleInfantry", "ButtonIdleVehicle", "ButtonIdleAircraft", "ButtonSelectArmy" };
 	for( Int i = 0; i < (Int)( sizeof( hiddenNames ) / sizeof( hiddenNames[ 0 ] ) ); i++ )
-		hideForSidebar( barWindow( hiddenNames[ i ] ) );
+		hideForLayout( barWindow( hiddenNames[ i ] ) );
 
-	// what the left panel blocks the world under, for the group panel, the airlift panel, InGameUI
+	// what the left panel blocks the world under, for the group panel, InGameUI
 	m_panelRect[ CB_PANEL_LEFT ] = moved( joined( joined( kg.box, kg.shelf ), kg.deck ), d );
 	m_panelRect[ CB_PANEL_CENTER ] = moved( kg.rows, d );
 
@@ -692,9 +775,9 @@ void ControlBar::arrangeKeyGrid( void )
 		// a builder standing in for an empty selection lends its buildings to the keys and nothing else
 		const CommandButton *command = (const CommandButton *)GadgetButtonGetData( win );
 		const Bool keyed = !standIn || ( command != NULL && command->getCommandType() == GUI_COMMAND_DOZER_CONSTRUCT );
-		const WideChar letter[ 2 ] = { keyed ? ControlBar_commandPlaceKey( place ) : (WideChar)0, 0 };
-		if( win->winGetText().compare( UnicodeString( letter ) ) != 0 )
-			GadgetButtonSetText( win, UnicodeString( letter ) );
+		const UnicodeString label = keyed ? ControlBar_commandPlaceLabel( place ) : UnicodeString();
+		if( win->winGetText().compare( label ) != 0 )
+			GadgetButtonSetText( win, label );
 		if( keyed )
 			win->winSetStatus( WIN_STATUS_SHORTCUT_BUTTON );
 		else
@@ -713,9 +796,9 @@ void ControlBar::arrangeKeyGrid( void )
 		placeWindowAt( button, moved( kg.cells[ place ], d ) );
 		if( !lettered )
 			return;
-		const WideChar letter[ 2 ] = { ControlBar_commandPlaceKey( place ), 0 };
-		if( button->winGetText().compare( UnicodeString( letter ) ) != 0 )
-			GadgetButtonSetText( button, UnicodeString( letter ) );
+		const UnicodeString label = ControlBar_commandPlaceLabel( place );
+		if( button->winGetText().compare( label ) != 0 )
+			GadgetButtonSetText( button, label );
 		button->winSetStatus( WIN_STATUS_SHORTCUT_BUTTON );
 	};
 	const IRegion2D stop = moved( kg.cells[ COMMAND_PLACE_STOP ], d );
@@ -746,16 +829,16 @@ void ControlBar::arrangeKeyGrid( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-WideChar ControlBar::keyGridLetter( const GameWindow *win ) const
+UnicodeString ControlBar::keyGridLabel( const GameWindow *win ) const
 {
 	if( !m_keyGridLayout || win == NULL || TheGlobalData->m_hotkeyScheme != HOTKEY_SCHEME_GRID )
-		return 0;
+		return UnicodeString();
 	Int places[ MAX_COMMANDS_PER_SET ];
 	getKeyGridPlaces( places );
 	for( Int slot = 0; slot < MAX_COMMANDS_PER_SET; slot++ )
 		if( m_commandWindows[ slot ] == win )
-			return ControlBar_commandPlaceKey( places[ slot ] );
-	return 0;
+			return ControlBar_commandPlaceLabel( places[ slot ] );
+	return UnicodeString();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -799,9 +882,7 @@ void ControlBar::drawKeyGridConsole( void )
 	const Image *deck = art ? art[ ControlBarScheme::KEY_GRID_DECK ] : NULL;
 
 	// the glass and what compose() derives from it, at 1080
-	Int gw, gh;
-	KeyGrid_glassForAspect( m_radarFitHeight > 0.0f ? m_radarFitWidth / m_radarFitHeight : 0.0f, &gw, &gh );
-	const Real bw = gw + 23.0f, btop = 1064.0f - gh - 20.0f, stop = btop - 48.0f;
+	const Real bw = kg.glassWidth + 23.0f, btop = 1064.0f - kg.glassHeight - 20.0f, stop = btop - 48.0f;
 	const Real sw = MAX( bw, 345.0f ), sx0 = bw - 6.0f, sx1 = sx0 + 40.0f;
 	const Int screenW = TheDisplay->getWidth(), screenH = TheDisplay->getHeight();
 	const IRegion2D area = HudAreaForScreen( screenW, screenH, TheGlobalData->m_hudWidth );
@@ -942,9 +1023,10 @@ void ControlBar::drawKeyGridEmptyKey( Int place, const IRegion2D &cell, Bool liv
 		text = TheDisplayStringManager->newDisplayString();
 		if( text == NULL )
 			return;
-		const WideChar letter[ 2 ] = { ControlBar_commandPlaceKey( place ), 0 };
-		text->setText( UnicodeString( letter ) );
 	}
+	const UnicodeString label = ControlBar_commandPlaceLabel( place );
+	if( text->getText().compare( label ) != 0 )
+		text->setText( label );
 	if( text->getFont() != font )
 		text->setFont( font );
 	Int w, h;
@@ -1082,7 +1164,7 @@ void ControlBar::updateKeyGridSwitch( void )
 	}
 	if( window == NULL )
 	{
-		// ABOVE, as the signal keys' plate: a top-level window drawn after the bar, over the spine
+		// ABOVE, as the command tabs: a top-level window drawn after the bar, over the spine
 		window = TheWindowManager->winCreate( NULL, WIN_STATUS_ENABLED | WIN_STATUS_HIDDEN | WIN_STATUS_ABOVE, 0, 0, 1, 1, GameWinDefaultSystem );
 		if( window == NULL )
 			return;

@@ -224,6 +224,46 @@ jobs:
           bash GeneralsMD/Code/Tests/run_android_vulkan_probe_tests.sh 2>&1 \
             | tee logs/host/android-vulkan-probe-tests.log
 
+      - name: Run the frame-limit host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # One picture-rate rule for both renderers, the GLES device's own cap that overrode it, and the
+          # front-buffer copy the Vulkan frame made every Present for a query no POSIX caller asks.
+          bash GeneralsMD/Code/Tests/run_frame_limit_test.sh 2>&1 | tee logs/host/frame-limit-tests.log
+
+      - name: Run the frame pacing host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The picture cap's schedule, on a virtual clock and a model of the display: the grid at 30/60 on
+          # 60/90/120 Hz, the fractional tick over 100k pictures, a missed deadline, a rate change, a resume,
+          # uncapped, and a cap above the panel.  Then the wiring: the loop's wait is the pacer's and there is
+          # no second one, and both devices report how long their present blocked so the cap cannot wait on
+          # top of VSync.
+          bash GeneralsMD/Code/Tests/run_frame_pacing_test.sh 2>&1 | tee logs/host/frame-pacing-tests.log
+
+      - name: Run the phone option host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The ceilings the frame limit sits in front of, run against the real catalogue: the picture
+          # box's rows on a phone and on a desktop, the clamp every door passes through, and the app's
+          # run held to the profile without -touch.
+          bash GeneralsMD/Code/Tests/run_phone_options_test.sh 2>&1 | tee logs/host/phone-option-tests.log
+
+      - name: Run the camera limit host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The launcher's two camera rows and the four engine paths a player's own zoom takes: the
+          # rule is one header, but a limit that never reaches setHeightAboveGround is the bug.
+          bash GeneralsMD/Code/Tests/run_camera_limit_test.sh 2>&1 | tee logs/host/camera-limit-tests.log
+
       - name: Run the adaptive parallelism tests
         shell: bash
         run: |
@@ -338,6 +378,16 @@ jobs:
           JOBS=$(zh_ci_build_jobs)
           echo "ZH_BUILD_JOBS=${JOBS}" >> "${GITHUB_ENV}"
           echo "Native build parallelism: ${JOBS}"
+
+      # Only the tool caches above are restored.  The engine's build tree, the Gradle build
+      # directory and the packaged outputs are never cached, and removing them here also protects
+      # a reused or self-hosted workspace from compiling against objects left by an older commit.
+      - name: Start from a clean native build tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "${BUILD_DIR}" android/app/build artifacts logs
+          mkdir -p logs
 
       - name: Configure ${{ matrix.backend }} Android CMake build
         shell: bash
@@ -627,6 +677,14 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The verifier lives in the repository.  The artifact downloads only populate release/, so
+      # without this checkout the release step has no script to run.  It must come before the
+      # downloads: checkout cleans untracked files, which would delete the downloaded artifacts.
+      - name: Check out the release verifier
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       # Both downloads use the current run's artifacts.  The APK and its validation report are
       # paired below by backend, so a release cannot publish an APK that this run did not validate.
       - name: Download the built APKs

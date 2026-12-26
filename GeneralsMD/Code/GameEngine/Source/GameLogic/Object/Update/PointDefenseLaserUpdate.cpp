@@ -76,7 +76,6 @@ PointDefenseLaserUpdateModuleData::PointDefenseLaserUpdateModuleData()
 		{ "ScanRate",							SPEED_FIELD( PointDefenseLaserUpdateModuleData, m_scanFrames ) },
 		{ "ScanRange",						INI::parseReal,									NULL, offsetof( PointDefenseLaserUpdateModuleData, m_scanRange ) },
 		{ "PredictTargetVelocityFactor", SPEED_FIELD( PointDefenseLaserUpdateModuleData, m_velocityFactor ) },
-		{ "RequiredUpgrade",			INI::parseAsciiString,					NULL, offsetof( PointDefenseLaserUpdateModuleData, m_requiredUpgrade ) },
 		{ 0, 0, 0, 0 }
 	};
 	p.add(dataFieldParse);
@@ -90,15 +89,6 @@ PointDefenseLaserUpdate::PointDefenseLaserUpdate( Thing *thing, const ModuleData
 	m_nextShotAvailableInFrames = 0;
 	m_shotsFiredFromClip = 0;
 	m_inRange  					= false;
-	// the upgrades parse after the objects, so the data holds a name; a wrong one ends the game here; derived, not saved
-	const AsciiString &required = getPointDefenseLaserUpdateModuleData()->m_requiredUpgrade;
-	m_requiredUpgrade = NULL;
-	if( required.isNotEmpty() )
-	{
-		AsciiString who;
-		who.format( "PointDefenseLaserUpdate on %s", getObject()->getTemplate()->getName().str() );
-		m_requiredUpgrade = TheUpgradeCenter->requireUpgrade( required, who );
-	}
 	setWakeFrame(getObject(), UPDATE_SLEEP_NONE);// No starting sleep, but we want to sleep later.
 } 
 
@@ -139,7 +129,6 @@ void PointDefenseLaserUpdate::onObjectCreated()
 //-------------------------------------------------------------------------------------------------
 UpdateSleepTime PointDefenseLaserUpdate::update()
 {	
-/// @todo srj use SLEEPY_UPDATE here
 	//*** HERE'S THE UPDATE PHILOSOPHY ***
 	//The point defense laser typically has short range, high rate of fire, and shoots at incoming projectiles 
 	//that move fast. This amounts to a potentially very expensive system. Instead of frantically scanning for
@@ -158,10 +147,6 @@ UpdateSleepTime PointDefenseLaserUpdate::update()
 	if( !getPointDefenseLaserUpdateModuleData()->m_weaponTemplate )
 		return UPDATE_SLEEP_FOREVER;
 
-	// idle, tracking nothing, until the owner has RequiredUpgrade (Turkiye's AKKOR on the Altay)
-	if( m_requiredUpgrade && !me->getControllingPlayer()->hasUpgradeComplete( m_requiredUpgrade ) )
-		return UPDATE_SLEEP_NONE;
-
 	const PointDefenseLaserUpdateModuleData *data = getPointDefenseLaserUpdateModuleData();
 
 	//Optimized firing at acquired target
@@ -169,7 +154,7 @@ UpdateSleepTime PointDefenseLaserUpdate::update()
 	{
 		m_nextScanFrames--;
 		fireWhenReady(); //Only happens if something is tracked.
-		return UPDATE_SLEEP_NONE;
+		return sleepWhileNothingIsTracked();
 	}
 	m_nextScanFrames = data->m_scanFrames;
 
@@ -179,7 +164,21 @@ UpdateSleepTime PointDefenseLaserUpdate::update()
 		//1 frame can make a big difference so fire ASAP!
 		fireWhenReady();
 	}
-	return UPDATE_SLEEP_NONE;
+	return sleepWhileNothingIsTracked();
+}
+
+//-------------------------------------------------------------------------------------------------
+/** With nothing to track, the frames up to the next scan only count the two clocks down: counted here
+	* all at once. */
+UpdateSleepTime PointDefenseLaserUpdate::sleepWhileNothingIsTracked()
+{
+	if( m_bestTargetID != INVALID_ID )
+		return UPDATE_SLEEP_NONE;
+
+	const Int framesCounted = m_nextScanFrames;
+	m_nextScanFrames = 0;
+	m_nextShotAvailableInFrames = std::max( 0, m_nextShotAvailableInFrames - framesCounted );
+	return UPDATE_SLEEP( framesCounted + 1 );
 }
 
 //-------------------------------------------------------------------------------------------------

@@ -158,6 +158,10 @@ enum MappableKeyType
 	MK_KPSLASH			= KEY_KPSLASH,
 	MK_KPPLUS				= KEY_KPPLUS,
 	MK_KPMINUS			= KEY_KPMINUS,
+	MK_KPSTAR				= KEY_KPSTAR,
+	MK_KPDEL				= KEY_KPDEL,
+	MK_KPENTER			= KEY_KPENTER,
+	MK_102					= KEY_102,
 	MK_NONE					= KEY_NONE
 
 };	
@@ -251,6 +255,10 @@ static const LookupListRec KeyNames[] =
 	{ "KEY_INS", MK_INS },
 	{ "KEY_DEL", MK_DEL },
 	{ "KEY_KPSLASH", MK_KPSLASH },
+	{ "KEY_KPSTAR", MK_KPSTAR },
+	{ "KEY_KPDEL", MK_KPDEL },
+	{ "KEY_KPENTER", MK_KPENTER },
+	{ "KEY_102", MK_102 },		// the ISO key right of the left shift
 	{ "KEY_NONE", MK_NONE },
 	{ NULL, 0	} // keep this last!
 };
@@ -394,7 +402,10 @@ public:
 		* command, a BEGIN_ row's END_ on the key's release, then any other record on one of those chords
 		* freed.  Classic leaves the records as they are.  Before Hotkeys.ini, so a player's key stands. */
 	void applyScheme( Int scheme );
-
+	/** A default of keepArrowsForCamera comes off its chord when the player's file gave that chord to
+		* another command, or a default added in an update would take a key he had already chosen.  After
+		* Hotkeys.ini. */
+	void yieldDefaultsToPlayer();
 
 	const MetaMapRec *getFirstMetaMapRec() const { return m_metaMaps; }
 };

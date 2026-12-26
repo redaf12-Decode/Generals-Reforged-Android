@@ -129,12 +129,15 @@ Api.BufferSubData(target, glBegin, glCount, storage.bytes() + begin);
 - العرض كان غير محدود. والوحدات تُرسم بين آخر تحديثين للمنطق (smooth motion، وهو مفعّل افتراضياً لأن `m_smoothMotion = LOGICFRAMES_PER_SECOND < 60`)، فكل صورة تعرض الوحدات في موضع وسيط.
 - طبقة GLES كانت تعتمد على vsync فقط. على شاشة 90/120Hz يعني ذلك رسم صورتين في كل خطوة 60Hz، أي ضعف عمل الرسم دون حركة إضافية.
 
-التغيير (GLES فقط، في `GlesDevice9::Pace_Present`):
+التغيير حينها (GLES فقط، في `GlesDevice9::Pace_Present`) — **أُزيل لاحقاً، انظر
+`docs/PICTURE-LIMIT-AND-PACING.md`**:
 
-- يُحدَّد العرض بـ 60Hz: انتظار دقيق (`SDL_DelayPrecise`) حتى 1.5 ms قبل خطوة الـ 60Hz، ثم التبديل مع vsync.
-- النتيجة: المنطق 30Hz، والصور والوحدات 60Hz، وكل تحديث للمنطق يقابله صورتان.
-- `ZH_GLES_FPS_CAP=<n>` يغيّر المعدل، و`0` يعطّل التحديد.
-- زمن الانتظار مستبعد من قياسات swap وlogic، ويظهر في سطر `GLES session pacing`.
+- كان العرض يُحدَّد بـ 60Hz: انتظار دقيق (`SDL_DelayPrecise`) حتى 1.5 ms قبل خطوة الـ 60Hz، ثم التبديل مع vsync.
+- النتيجة حينها: المنطق 30Hz، والصور والوحدات 60Hz، وكل تحديث للمنطق يقابله صورتان.
+- `ZH_GLES_FPS_CAP=<n>` كان يغيّر المعدل، و`0` يعطّل التحديد.
+- سبب الإزالة: سقف المحرك (`FrameRateLimit`، 60 على الهاتف عبر `forcePhoneOptions`) صار يطبّق الحد
+  نفسه على المسارين، وبقي سقف الجهاز يفرض 60 حتى مع `FrameRateLimit=Off` و`-noFPSLimit`، واضطر
+  `GraphicsProbe` إلى تعطيله بمتغيّر بيئة ليقيس الجهاز. لا يُعاد إضافة سقف داخل جهاز العرض.
 
 ## تشخيص سجل البناء 9256abe77 وإصلاح الحلقة الدائمة (Persistent Stream Ring)
 

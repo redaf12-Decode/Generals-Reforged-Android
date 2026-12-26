@@ -205,6 +205,13 @@ public:
 	void addGroundMark(const Vector3 &location, Real radius, Int type);
 	/// The same option's crater under a big blast: nothing where one already is (GroundMarks::Craters).
 	void addCrater(const Vector3 &location, Real radius);
+	/// A blast throws the grass off and the batched trees down outward; a flame sets both alight.
+	void foliageHit(const Vector3 &location, Real radius, Bool fire);
+	/// The Snow Cover option: whether this map's ground lies under snow, and a tread, wheel or boot pressed
+	/// through it from one point to the next, halfWidth world units either side of the line between them and
+	/// weight of its depth down.
+	virtual Bool snowLies(void) const { return FALSE; }
+	virtual void pressSnow(const Vector3 &, const Vector3 &, Real, Real) {}
 	/// The option, and a picture that draws it: Direct3D 11 and not Classic.
 	static Bool groundMarksOn(void);
 	/// Everything added so far came with the map and is not to be thrown away to make room.
@@ -230,6 +237,7 @@ public:
 	void removeAllProps(void);
 
 	void unitMoved( Object *unit );
+	Bool touchesTree( const Object *unit ) const;	///< would unitMoved push or topple anything; asked from jobs
 	void notifyShroudChanged(void);
 	void removeTreesAndPropsForConstruction(
 		const Coord3D* pos, 
@@ -349,6 +357,8 @@ protected:
 	GroundMarks::Ring m_groundMarks;	///< drawn from the same buffers as the scorches, newest first and in at most half of them
 	UnsignedInt m_groundMarksBuilt;		///< logic frame they last went into the buffers
 	Bool m_groundMarksPending;				///< one was added since
+	UnsignedInt m_scorchesBuilt = 0;	///< logic frame the scorches last went into the buffers
+	Bool m_scorchesPending = FALSE;		///< a scorch was added since, waiting for NEW_MARK_FRAMES as the marks do
 
 	GroundMarks::Craters m_craters;		///< Battle Marks' craters, one buffer pair of their own, rebuilt only when one is added
 	CraterTextureClass *m_craterTexture;

@@ -46,6 +46,7 @@
 #include "Common/GameLOD.h"
 #include "Common/GameState.h"
 #include "Common/INI.h"
+#include "Common/JobSystem.h"
 #include "Common/LatchRestore.h"
 #include "Common/MapObject.h"
 #include "Common/MatchHistory.h"
@@ -53,7 +54,9 @@
 #include "Common/PerfTimer.h"
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
+#include "Common/Science.h"
 #include "Common/PlayerTemplate.h"
+#include "Common/Prefetch.h"
 #include "Common/Radar.h"
 #include "Common/RandomValue.h"
 #include "Common/Recorder.h"
@@ -92,6 +95,7 @@
 #include "GameLogic/AIPathfind.h"
 #include "GameLogic/CaveSystem.h"
 #include "GameLogic/CrateSystem.h"
+#include "GameLogic/FogOrder.h"
 #include "GameLogic/FPUControl.h"
 #include "GameLogic/GameLogic.h"
 #include "GameLogic/ApocalypseDirector.h"
@@ -107,11 +111,11 @@
 #include "GameLogic/Module/BattlePlanUpdate.h"
 #include "GameLogic/Module/DeliverPayloadAIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
+#include "GameLogic/Module/CollideModule.h"
 #include "GameLogic/Module/CreateModule.h"
 #include "GameLogic/Module/DestroyModule.h"
 #include "GameLogic/Module/OpenContain.h"
 #include "GameLogic/Module/PhysicsUpdate.h"
-#include "GameLogic/Module/RadarCoverageBehavior.h"
 #include "GameLogic/PartitionManager.h"
 #include "Common/ControlServer.h"
 #include "GameLogic/PolygonTrigger.h"
@@ -137,20 +141,6 @@
 #include "GameNetwork/Online/OnlineQueues.h"
 
 #include <rts/profile.h>
-
-/* A hint that a cache line is about to be read, as PM_PREFETCH in PartitionManager.cpp. It decides
-	 nothing, so the sleepy heap's walk and the order the modules run in cannot depend on it. */
-#if defined(__GNUC__) || defined(__clang__)
-	#define GL_PREFETCH(addr) __builtin_prefetch(addr)
-#elif defined(_M_X64) || defined(_M_IX86)
-	#include <xmmintrin.h>
-	#define GL_PREFETCH(addr) _mm_prefetch((const char *)(addr), _MM_HINT_T0)
-#elif defined(_M_ARM64)
-	#include <intrin.h>
-	#define GL_PREFETCH(addr) __prefetch(addr)
-#else
-	#define GL_PREFETCH(addr) ((void)0)
-#endif
 
 DECLARE_PERF_TIMER(SleepyMaintenance)
 
@@ -188,15 +178,20 @@ GameLogic *TheGameLogic = NULL;
 
 
 // ------------------------------------------------------------------------------------------------
-/** This enum is for loading screen bar progress */
+/** This enum is for loading screen bar progress.  The shares follow where the time goes, measured on
+	* 2026-12-14 (a 2v2 on Twilight Flame, 9.6 s): the map and the sides about 15%, the map's objects 13%,
+	* the client's preload of every model the match can build 69%.  The per-seat loops spread their
+	* seats over a few percent; at a percent a seat MAX_SLOTS (32) took two thirds of the bar in a
+	* fifth of a second, and the bar sat at 96 for the preload's six seconds. */
 // ------------------------------------------------------------------------------------------------
 enum
 {
 	LOAD_PROGRESS_START =0,
 	LOAD_PROGRESS_POST_PARTICLE_INI_LOAD = LOAD_PROGRESS_START + 1,
-	LOAD_PROGRESS_POST_LOAD_MAP = LOAD_PROGRESS_POST_PARTICLE_INI_LOAD + 1,
-	LOAD_PROGRESS_SIDE_POPULATION = LOAD_PROGRESS_POST_LOAD_MAP + 1,  // Increment the next one by at least MAX_SLOTS
-	LOAD_PROGRESS_POST_SIDE_LIST_INIT = LOAD_PROGRESS_SIDE_POPULATION + 1 + MAX_SLOTS,
+	LOAD_PROGRESS_POST_LOAD_MAP = LOAD_PROGRESS_POST_PARTICLE_INI_LOAD + 5,
+	LOAD_PROGRESS_SIDE_POPULATION = LOAD_PROGRESS_POST_LOAD_MAP + 1,
+	LOAD_PROGRESS_SIDE_SPAN = 3,		// every seat's side within these
+	LOAD_PROGRESS_POST_SIDE_LIST_INIT = LOAD_PROGRESS_SIDE_POPULATION + LOAD_PROGRESS_SIDE_SPAN,
 	LOAD_PROGRESS_POST_PLAYER_LIST_RESET = LOAD_PROGRESS_POST_SIDE_LIST_INIT + 1,
 	LOAD_PROGRESS_POST_SCRIPT_ENGINE_NEW_MAP = LOAD_PROGRESS_POST_PLAYER_LIST_RESET + 1,
 	LOAD_PROGRESS_POST_VICTORY_CONDITION_SETUP = LOAD_PROGRESS_POST_SCRIPT_ENGINE_NEW_MAP + 2,
@@ -207,20 +202,28 @@ enum
 	LOAD_PROGRESS_POST_PATHFINDER_NEW_MAP = LOAD_PROGRESS_POST_BRIDGE_LOAD + 1,
 
 	LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS = LOAD_PROGRESS_POST_BRIDGE_LOAD + 1,
-	// THE END OF THE BIG ASS PROGRESS PAUSE: 80, or lower when MAX_SLOTS steps for the network
-	// buildings and the four after them would otherwise run the bar past 100
-	LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS = ( 100 - MAX_SLOTS - 6 < 80 ) ? 100 - MAX_SLOTS - 6 : 80,
+	// the map's objects fill this much of the bar by how many of them are made
+	LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS = 32,
 
-	LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS + 1,  // Increment the next one by at least MAX_SLOTS
-	LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS + MAX_SLOTS + 1,
+	LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS + 1,
+	LOAD_PROGRESS_NETWORK_BUILDINGS_SPAN = 3,		// every seat's buildings within these
+	LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS + LOAD_PROGRESS_NETWORK_BUILDINGS_SPAN,
 
-	LOAD_PROGRESS_POST_PRELOAD_ASSETS = LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS + 1,
+	// the client's preload reports its own share between these (LoadScreen::stepShare)
+	LOAD_PROGRESS_POST_PRELOAD_ASSETS = 95,
 	LOAD_PROGRESS_POST_STARTING_CAMERA = LOAD_PROGRESS_POST_PRELOAD_ASSETS + 1,
 	LOAD_PROGRESS_POST_STARTING_CAMERA_2 = LOAD_PROGRESS_POST_STARTING_CAMERA + 1,
 	LOAD_PROGRESS_END = 100,
 };
 static_assert( LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS < LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS &&
+							 LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS < LOAD_PROGRESS_POST_PRELOAD_ASSETS &&
 							 LOAD_PROGRESS_POST_STARTING_CAMERA_2 <= LOAD_PROGRESS_END, "load progress steps fit 0..100" );
+
+/** Seat at of MAX_SLOTS as a percent within span of the load bar from first (the load screen's only). */
+static Int loadProgressForSeat( Int first, Int span, Int at )
+{
+	return first + at * span / MAX_SLOTS;
+}
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -276,6 +279,8 @@ GameLogic::GameLogic( void )
 	m_curUpdateModule = NULL;
 	m_sleepyCursor = 0;
 	m_sleepyCursorFrame = 0;
+	m_awakeRunning = 0;
+	m_awakeCursor = 0;
 	m_nextObjID = INVALID_ID;
 	m_nextObjIDFromSave = INVALID_ID;
 	m_startNewGame = FALSE;
@@ -302,6 +307,10 @@ GameLogic::GameLogic( void )
 	m_supplyPileLimit = 0;
 	m_dayNight = FALSE;
 	m_extremeAI = FALSE;
+	m_aiSurrender = TRUE;
+	m_fearlessAI = FALSE;
+	m_autoTunneling = TRUE;
+	m_unitRepeat = TRUE;
 	m_supplyRegrow = TRUE;
 	m_loadedRandomPending = FALSE;
 	m_loadedSleepyPending = FALSE;
@@ -373,7 +382,8 @@ AsciiString GameLogic_setUpCoopMission( Int kind, AsciiString campaign, Int miss
 	const GameDifficulty difficulty = (GameDifficulty)difficultyIndex;
 	if (kind == GameInfo::COOP_KIND_CHALLENGE)
 	{
-		const GeneralPersona *generals = TheChallengeGenerals->getChallengeGenerals();
+		// ponytail: retail's set only, a mod's challenge has no co-op; carry the set beside CG= when one does
+		const GeneralPersona *generals = TheChallengeGenerals->getRetailGenerals();
 		const GeneralPersona &persona = generals[ min( general, NUM_GENERALS - 1 ) ];
 		TheCampaignManager->setCampaign( persona.getCampaign() );
 		TheChallengeGenerals->setCurrentPlayerTemplateNum(
@@ -564,7 +574,11 @@ void GameLogic::reset( void )
 	TheDeathmatchDirector->reset();
 	m_dayNight = FALSE;	// a load sets it from the save before its objects, a new game from its options
 	m_supplyRegrow = TRUE;	// the same
-	m_extremeAI = FALSE;	// the same
+	m_extremeAI = FALSE;
+	m_aiSurrender = TRUE;	// the same
+	m_fearlessAI = FALSE;	// the same
+	m_autoTunneling = TRUE;	// the same
+	m_unitRepeat = TRUE;	// the same
 	DayNight_resetPicture();	// the shadow's darkness back; the next map keeps its own light
 
 	// a load that failed part way must not hand its stream or heap order to the next one
@@ -713,7 +727,7 @@ static Object * placeObjectAtPosition(Int slotNum, AsciiString objectTemplateNam
 }
 
 /** Small Map (SMALL-MAP-MODE.md) starts a side with its builder alone, standing on the start: the first starting
-	unit that is a dozer (StartingUnit0 for EA's sides, Turkiye's engineer team).  StartingBuilding stays in the INI,
+	unit that is a dozer (StartingUnit0 for EA's sides).  StartingBuilding stays in the INI,
 	since the lobby reads it to tell a playable faction. */
 static void placeSmallMapBuilder(Int slotNum, Coord3D pos, Player *pPlayer, const PlayerTemplate *pTemplate)
 {
@@ -975,7 +989,7 @@ static void populateRandomSideAndColor( GameInfo *game )
 		// keep out (RandomExcluded), a pool from the templates the player ticked; both lists come from
 		// the INI and the slot string, the same on every machine
 		Int playerTemplateIdx = slot->getPlayerTemplate();
-		DEBUG_LOG(("Player %d has playerTemplate index %d\n", i, playerTemplateIdx));
+		DEBUG_LOG(("Player %d has playerTemplate %s\n", i, PlayerTemplateSlotField(playerTemplateIdx).str()));
 		if (IsRandomPlayerTemplate(playerTemplateIdx))
 		{
 			std::vector<Int> draw;
@@ -1744,6 +1758,13 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
       m_supplyRegrow = TheGameInfo->getSupplyRegrow();
       // the host's box the same way; -extremeai reaches it as TheSkirmishGameInfo's box for -autoskirmish
       m_extremeAI = TheGameInfo->getExtremeAI();
+      // the host's box; -noaisurrender turns it off for -autoskirmish
+      m_aiSurrender = TheGameInfo->getAISurrender();
+      // the host's box; -fearlessai reaches it as TheSkirmishGameInfo's box for -autoskirmish, as -extremeai does
+      m_fearlessAI = TheGameInfo->getFearlessAI();
+      // the host's boxes; -noautotunnel and -nounitrepeat reach them the same way
+      m_autoTunneling = TheGameInfo->getAutoTunneling();
+      m_unitRepeat = TheGameInfo->getUnitRepeat();
     }
     else
     {
@@ -1757,6 +1778,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
       m_dayNight = FALSE;
       m_supplyRegrow = TRUE;
       m_extremeAI = FALSE;
+      m_aiSurrender = TRUE;
+      m_fearlessAI = FALSE;
+      m_autoTunneling = TRUE;
+      m_unitRepeat = TRUE;
     }
 
     /* Pro Rules hold in the modes people play each other in, when the lobby's check box is ticked,
@@ -1854,8 +1879,17 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	// before loading the map, load the map.ini file in the same directory.
 	loadMapINI( TheGlobalData->m_mapName );
 
-	// load a map
+	// load a map; a mod's own reads its objects, sides and scripts with the mod's names.  A save's copy
+	// of one is named by the map it was copied from, as loadMapINI does
+	const AsciiString modMapName = TheGameState->isInSaveDirectory( TheGlobalData->m_mapName )
+		? TheGameState->getSaveGameInfo()->pristineMapName : TheGlobalData->m_mapName;
+	Int mapMod = -1;
+	AsciiString bareMapName;
+	if (!FileSystem::splitModName( modMapName, &mapMod, &bareMapName ))
+		mapMod = -1;
+	TheModNamespace.setMapMod( mapMod );
 	TheTerrainLogic->loadMap( TheGlobalData->m_mapName, false );
+	TheModNamespace.setMapMod( -1 );
 	// anytime the world's size changes, must reset the partition mgr
 	//ThePartitionManager->init();
 
@@ -2072,7 +2106,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 			TheSidesList->addTeam(&d);
 
 			DEBUG_LOG(("Added side %d\n", i));
-			updateLoadProgress(progressCount + i);
+			updateLoadProgress(loadProgressForSeat(progressCount, LOAD_PROGRESS_SIDE_SPAN, i));
 		}		
 	}
 	//if(m_gameMode != GAME_REPLAY)
@@ -2461,7 +2495,12 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	}
 
 	progressCount = LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS;
-	Int timer = Clock_Milliseconds();
+	// the bar walks the objects' share by how many of them are made; counting draws nothing and reads
+	// nothing the match keeps
+	Int objectCount = 0;
+	Int objectAt = 0;
+	for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext())
+		++objectCount;
 	if( loadingSaveGame ) {
 		// Loading a loadingSaveGame, need to add the trees to the client. jba. [8/11/2003]
 		for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext()) 
@@ -2492,9 +2531,9 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	else 
 	{
 
-		for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext()) 
+		for (pMapObj = MapObject::getFirstMapObject(); pMapObj; pMapObj = pMapObj->getNext(), ++objectAt)
 		{
-		
+
 			if (pMapObj->getFlag(FLAG_BRIDGE_FLAGS) || pMapObj->getFlag(FLAG_ROAD_FLAGS)) {
 				continue;	// roads & bridges are special cased in the terrain side.
 			}
@@ -2599,12 +2638,17 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 
 			}  // end if
 		
-			if(Clock_Milliseconds() > timer + 500)
+			const Int objectsPercent = LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS + ( objectAt + 1 ) *
+				( LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS - LOAD_PROGRESS_LOOP_ALL_THE_FREAKN_OBJECTS ) / max( objectCount, 1 );
+			if( objectsPercent > progressCount )
 			{
-				if(progressCount < LOAD_PROGRESS_MAX_ALL_THE_FREAKN_OBJECTS)
-					progressCount ++;
+				progressCount = objectsPercent;
 				updateLoadProgress(progressCount);
-				timer = Clock_Milliseconds();
+			}
+			else
+			{
+				// a picture between the steps, the same percent: drawing only, no logic read
+				LoadScreen::pump();
 			}
 
 		}	// for, loading map objects
@@ -2644,7 +2688,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame)
 		m_dayNight = m_dayNight && !TheDirectStrikeDirector->isActive() && !TheApocalypseDirector->isActive();
 
-	progressCount = LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS;
+	progressCount = 0;		// seats placed, for the bar
 	/* Small Map (SMALL-MAP-MODE.md), read like Captain from the options every seat and the replay share; a mode map
 		 plays its own rules.  Everything it does happens here, once: a save keeps the objects and the overrides. */
 	const Bool smallMapRules = game && !isCoopMission() && game->getSmallMap()
@@ -2721,7 +2765,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 					placeNetworkBuildingsForPlayer(i, slot, player, pt, smallMap);
 			}
 
-			updateLoadProgress(progressCount++);
+			updateLoadProgress(loadProgressForSeat(LOAD_PROGRESS_LOOP_INITIAL_NETWORK_BUILDINGS, LOAD_PROGRESS_NETWORK_BUILDINGS_SPAN, progressCount++));
 
 		}
 	}
@@ -2743,6 +2787,7 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	//
 	if( !isInShellGame() && !m_loadingWithoutScreen )
 	{
+		LoadScreen::setStepRange( LOAD_PROGRESS_POST_INITIAL_NETWORK_BUILDINGS, LOAD_PROGRESS_POST_PRELOAD_ASSETS );
 		if (TheGlobalData->m_preloadEverything)
 		{
 			for (Int td = TIME_OF_DAY_FIRST; td < TIME_OF_DAY_COUNT; ++td)
@@ -2840,6 +2885,10 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	// during the first frame.  jba.
 	ThePartitionManager->update();
 
+	// a loaded game brings its memories with it
+	if( !loadingSaveGame )
+		FogOrder_rememberOpening();
+
 	#ifdef DUMP_PERF_STATS
 	GetPrecisionTimer(&endTime64);
 	sprintf(Buf,"After partition manager update=%f\n",((double)(endTime64-startTime64)/(double)(freq64)*1000.0));
@@ -2923,6 +2972,20 @@ void GameLogic::startNewGame( Bool loadingSaveGame )
 	if (!loadingSaveGame && TheTerrainVisual) TheTerrainVisual->prewarmMapRenderData();
 
 	updateLoadProgress(LOAD_PROGRESS_END);
+
+	/* The board finishes before this seat says it is done: its bar filled to the end and every team on
+		 the versus showcase lit LOAD_SHOWCASE_LEAST_MS (the owner, 2026-12-14).  101 keeps the network
+		 quiet as the wait below does.  A wall-clock wait, no logic frame; headless draws no board, and a
+		 rejoining seat keeps its board up behind the catch-up. */
+	static const Int LOAD_SETTLE_POLL_MS = 15;
+	if( m_loadScreen && !TheGlobalData->m_headless && !( TheNetwork && TheNetwork->isRejoining() ) )
+	{
+		while( !m_loadScreen->isSettled() && !TheGameEngine->getQuitting() )
+		{
+			updateLoadProgress(LOAD_PROGRESS_END + 1);
+			sleepMilliseconds( LOAD_SETTLE_POLL_MS );
+		}
+	}
 
 	if(isInMultiplayerGame() && TheNetwork)
 	{
@@ -3180,9 +3243,15 @@ void GameLogic::loadMapINI( AsciiString mapName )
 
 	// sanity
 	int length = strlen(filename);
-	if (length < 4) { 
+	if (length < 4) {
 		return;
 	}
+	// a mod's own map ("Maps\X\M1~X.map") reads its own M1~map.ini, solo.ini and map.str, with the mod's names
+	const AsciiString mapPath = filename;
+	Int mapMod = -1;
+	AsciiString bareMap;
+	if (!FileSystem::splitModName( mapPath, &mapMod, &bareMap ))
+		mapMod = -1;
 
 	// back up over the ".map" extension and to the first directory separator
 	char *extension = filename + length - 4;
@@ -3193,7 +3262,7 @@ void GameLogic::loadMapINI( AsciiString mapName )
 
 
 	//
-	// A map's rules file comes with the map, and a map with a block this game does not know
+	// A map's rules file comes with the map, and a mod map with a block this game does not know
 	// (a DeleteKey, say) threw out of here and took the whole game down at the loading screen.
 	// Keep what parsed up to the bad line and play on: every machine in a match has the same file,
 	// the map CRC sees to that, so each stops at the same line and the rules still agree.
@@ -3210,7 +3279,8 @@ void GameLogic::loadMapINI( AsciiString mapName )
 		s_waterSettingsSaved = TRUE;
 	}
 
-	snprintf(fullFledgeFilename, _MAX_PATH, "%s\\map.ini", filename); fullFledgeFilename[_MAX_PATH-1] = 0;
+	TheModNamespace.setActive( mapMod );
+	strlcpy(fullFledgeFilename, FileSystem::mapFolderFile( mapPath, "map.ini" ).str(), _MAX_PATH);
 	s_mapINILoaded = TheFileSystem->doesFileExist(fullFledgeFilename);
 	if (s_mapINILoaded) {
 		DEBUG_LOG(("Loading map.ini\n"));
@@ -3223,7 +3293,7 @@ void GameLogic::loadMapINI( AsciiString mapName )
 		}
 	}
 
-	snprintf(fullFledgeFilename, _MAX_PATH, "%s\\solo.ini", filename); fullFledgeFilename[_MAX_PATH-1] = 0;
+	strlcpy(fullFledgeFilename, FileSystem::mapFolderFile( mapPath, "solo.ini" ).str(), _MAX_PATH);
 	if (TheFileSystem->doesFileExist(fullFledgeFilename)) {
 		DEBUG_LOG(("Loading solo.ini\n"));
 		INI ini;
@@ -3234,6 +3304,7 @@ void GameLogic::loadMapINI( AsciiString mapName )
 			DEBUG_LOG(("%s does not parse, the rest of it is ignored\n", fullFledgeFilename));
 		}
 	}
+	TheModNamespace.setActive( -1 );
 
 	// A weapon's projectile and OCLs are names until the store's post-process pass turns them into
 	// pointers, and that pass ran once at startup, before any map. A weapon a map.ini made or edited
@@ -3245,7 +3316,7 @@ void GameLogic::loadMapINI( AsciiString mapName )
 	// No error here. There could've just *not* been a map.ini file.
 
 	// now look for a string file
-	snprintf(fullFledgeFilename, _MAX_PATH, "%s\\map.str", filename); fullFledgeFilename[_MAX_PATH-1] = 0;
+	strlcpy(fullFledgeFilename, FileSystem::mapFolderFile( mapPath, "map.str" ).str(), _MAX_PATH);
 
 	if (TheFileSystem->doesFileExist(fullFledgeFilename)) {
 		TheGameText->initMapStringFile(fullFledgeFilename);
@@ -3329,7 +3400,7 @@ void GameLogic::processDestroyList( void )
 		{
 			// have to re-get idx each time since each call to erase might change others.
 			Int idx = sleepyIndexOf(sleepyUpdatesForThisObject[numSUO]);
-			DEBUG_ASSERTCRASH(m_sleepyUpdates[idx].module == sleepyUpdatesForThisObject[numSUO], ("Hmm, expected update mismatch here"));
+			DEBUG_ASSERTCRASH(sleepyEntryAt(idx).module == sleepyUpdatesForThisObject[numSUO], ("Hmm, expected update mismatch here"));
 			eraseSleepyUpdate(idx);
 			DEBUG_ASSERTCRASH(sleepyUpdatesForThisObject[numSUO]->friend_getSleepySlot() == -1, ("Hmm, expected index to be -1 here"));
 		}
@@ -3725,6 +3796,52 @@ void GameLogic::writeMismatchDump( Int numPlayers, UnsignedInt crcFrame )
 		fprintf( fp, "\n" );
 	}
 
+	/* The CRC carries a player's points and not what they bought, so a purchase one machine allowed and the
+		 other refused (v5.0.0 reports 6038 and 6039, Golden Oasis, frame 7114) shows only as points
+		 apart.  What each player owns, and what scripts barred or hid, as this machine holds it now: the first
+		 line that differs between two dumps is the state the purchase was judged on. */
+	const std::vector<AsciiString> scienceNames = TheScienceStore->friend_getScienceNames();
+	fprintf( fp, "Sciences by player, as held when this file was written (rank, owned; disabled and hidden by scripts):\n" );
+	for( Int i = 0; i < ThePlayerList->getPlayerCount(); ++i )
+	{
+		const Player *player = ThePlayerList->getNthPlayer( i );
+		AsciiString owned, disabled, hidden;
+		const ScienceVec &sciences = player->getSciences();
+		for( ScienceVec::const_iterator it = sciences.begin(); it != sciences.end(); ++it )
+		{
+			owned.concat( ' ' );
+			owned.concat( TheScienceStore->getInternalNameForScience( *it ) );
+		}
+		for( size_t s = 0; s < scienceNames.size(); ++s )
+		{
+			const ScienceType science = TheScienceStore->getScienceFromInternalName( scienceNames[s] );
+			if( player->isScienceDisabled( science ) )
+			{
+				disabled.concat( ' ' );
+				disabled.concat( scienceNames[s] );
+			}
+			if( player->isScienceHidden( science ) )
+			{
+				hidden.concat( ' ' );
+				hidden.concat( scienceNames[s] );
+			}
+		}
+		fprintf( fp, "%7d rank %d, owned:%s\n", i, player->getRankLevel(), owned.isEmpty() ? " none" : owned.str() );
+		if( !disabled.isEmpty() || !hidden.isEmpty() )
+			fprintf( fp, "%7s disabled:%s; hidden:%s\n", "", disabled.isEmpty() ? " none" : disabled.str(),
+				hidden.isEmpty() ? " none" : hidden.str() );
+	}
+	fprintf( fp, "\n" );
+
+	/* A map's script that names "<Local Player>" means a different player on every machine of a network game
+		 (ScriptEngine::getPlayerFromAsciiString).  v5.0.0 report 5939/5940 split on frame 0 with each machine's
+		 own player holding a shroud the others did not, on a user map: the line names any action that did it. */
+	const std::vector<AsciiString> &localPlayerActions = ScriptActions_localPlayerActions();
+	fprintf( fp, "Script actions run for <Local Player>, each machine's own player in a network game:" );
+	for( size_t i = 0; i < localPlayerActions.size(); ++i )
+		fprintf( fp, " %s", localPlayerActions[i].str() );
+	fprintf( fp, "%s\n\n", localPlayerActions.empty() ? " none" : "" );
+
 	/* What the machine was told to do between the frame before and this one (CRCSnapshot::m_commands).
 		 Same lines in both dumps and a different world: the same orders ran differently.  A line that
 		 differs: the machines were given different orders. */
@@ -3924,6 +4041,28 @@ static inline void rekeySleepyEntry( SleepyEntry &e, UpdateModulePtr u )
 	e.key = ( e.key & SLEEPY_KEY_TIE_MASK ) | sleepyKeyOfPriority( u->friend_getPriority() );
 }
 
+/* What m_sleepySlotIndex holds: an index into the heap from 0 up, -1 for nowhere, and from -2 down a
+	 place in one of the two awake runs. */
+static inline Int awakePlace( Int run, size_t i )
+{
+	return -2 - ( (Int)i * 2 + run );
+}
+
+static inline Bool isAwakePlace( Int place )
+{
+	return place < -1;
+}
+
+static inline Int awakeRunOfPlace( Int place )
+{
+	return ( -2 - place ) & 1;
+}
+
+static inline Int awakeIndexOfPlace( Int place )
+{
+	return ( -2 - place ) >> 1;
+}
+
 // ------------------------------------------------------------------------------------------------
 inline void GameLogic::validateSleepyUpdate() const
 {
@@ -3971,15 +4110,24 @@ inline void GameLogic::validateSleepyUpdate() const
 }
 
 // ------------------------------------------------------------------------------------------------
-void GameLogic::eraseSleepyUpdate(Int i)
+void GameLogic::eraseSleepyUpdate(Int place)
 {
 	USE_PERF_TIMER(SleepyMaintenance)
 
+	releaseSleepySlot(sleepyEntryAt(place));
+	if (isAwakePlace(place))
+		takeFromAwakeRun(place);
+	else
+		removeFromSleepyHeap(place);
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The entry at i leaves the heap; whoever takes it out says where its slot points from now on. */
+void GameLogic::removeFromSleepyHeap(Int i)
+{
 	DEBUG_ASSERTCRASH(i >= 0 && i < m_sleepyUpdates.size(), ("bad sleepy idx"));
 
 	// swap with the final item, toss the final item, then rebalance
-	releaseSleepySlot(m_sleepyUpdates[i]);
-
 	Int final = m_sleepyUpdates.size() - 1;
 	if (i < final)
 	{
@@ -4059,9 +4207,9 @@ Int GameLogic::rebalanceChildSleepyUpdate(Int i)
 			 heap holds a few thousand entries and each level of the walk was a miss waiting on the last. */
 		const Int grandchild = ((child+1)<<1)-1;
 		if (grandchild < sz)
-			GL_PREFETCH(&entries[grandchild]);
+			prefetchLine(&entries[grandchild]);
 		if (grandchild + 3 < sz)
-			GL_PREFETCH(&entries[grandchild + 3]);
+			prefetchLine(&entries[grandchild + 3]);
 
 		// choose the higher-priority of the two children; we must be higher-pri than that.
 		if (child < sz-1)
@@ -4162,12 +4310,22 @@ void GameLogic::clearSleepyUpdates()
 		it->module->friend_setSleepySlot(-1);
 	}
 	m_sleepyUpdates.clear();
+	for (Int run = 0; run < 2; ++run)
+	{
+		for (std::vector<SleepyEntry>::iterator it = m_awakeRuns[run].begin(); it != m_awakeRuns[run].end(); ++it)
+		{
+			if (it->module)
+				it->module->friend_setSleepySlot(-1);
+		}
+		m_awakeRuns[run].clear();
+	}
+	m_awakeCursor = 0;
 	m_sleepySlotIndex.clear();
 	m_sleepyFreeSlots.clear();
 }
 
 // ------------------------------------------------------------------------------------------------
-/** Where u sits in the heap, -1 when it is not on it. */
+/** Where u is queued: its index in the heap, a place in an awake run (see awakePlace), or -1. */
 inline Int GameLogic::sleepyIndexOf(UpdateModulePtr u) const
 {
 	const Int slot = u->friend_getSleepySlot();
@@ -4175,13 +4333,201 @@ inline Int GameLogic::sleepyIndexOf(UpdateModulePtr u) const
 }
 
 // ------------------------------------------------------------------------------------------------
-UpdateModulePtr GameLogic::peekSleepyUpdate() const
+inline const SleepyEntry &GameLogic::sleepyEntryAt(Int place) const
+{
+	return isAwakePlace(place) ? m_awakeRuns[awakeRunOfPlace(place)][awakeIndexOfPlace(place)] : m_sleepyUpdates[place];
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The entry leaves its awake run, and the hole keeps its key so that the run stays sorted. */
+inline SleepyEntry GameLogic::takeFromAwakeRun(Int place)
+{
+	SleepyEntry &held = m_awakeRuns[awakeRunOfPlace(place)][awakeIndexOfPlace(place)];
+	const SleepyEntry taken = held;
+	held.module = NULL;
+	return taken;
+}
+
+// ------------------------------------------------------------------------------------------------
+void GameLogic::addToSleepyHeap(const SleepyEntry &e)
+{
+	const Int i = (Int)m_sleepyUpdates.size();
+	m_sleepyUpdates.push_back(e);
+	m_sleepySlotIndex[e.slot] = i;
+	rebalanceParentSleepyUpdate(i);
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Last frame's collecting run becomes the one to walk.  It holds modules due at the frame after the
+	* last loop's, so any other frame gives everything back to the heap first.  Whoever slept until now
+	* joins it: a module in the run looks and runs ahead, and a save, which puts them all on the heap, a
+	* load or a replay's checkpoint must not leave anybody out of that. */
+void GameLogic::beginAwakeRun(UnsignedInt now)
+{
+	if (m_sleepyCursorFrame + 1 != now)
+		returnAwakeRunsToHeap();
+	m_awakeRunning = 1 - m_awakeRunning;
+	m_awakeRuns[1 - m_awakeRunning].clear();
+	m_awakeCursor = 0;
+
+	std::vector<SleepyEntry> &running = m_awakeRuns[m_awakeRunning];
+	const size_t stayedAwake = running.size();
+	const UnsignedInt64 nextFrame = sleepyKeyOfPriority((now + 1) << 2);
+	while (!m_sleepyUpdates.empty() && m_sleepyUpdates.front().key < nextFrame)
+	{
+		running.push_back(m_sleepyUpdates.front());
+		removeFromSleepyHeap(0);
+	}
+	std::inplace_merge(running.begin(), running.begin() + stayedAwake, running.end(),
+		[](const SleepyEntry &a, const SleepyEntry &b) { return a.key < b.key; });
+	for (size_t i = 0; i < running.size(); ++i)
+	{
+		if (running[i].module != NULL)
+			m_sleepySlotIndex[running[i].slot] = awakePlace(m_awakeRunning, i);
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void GameLogic::prepareAwakeModuleJob(Int index, void *run)
+{
+	Thing::CachePeek cachePeek;
+	if (UpdateModulePtr u = static_cast<const SleepyEntry *>(run)[index].module)
+		u->prepareUpdate();
+}
+
+// ------------------------------------------------------------------------------------------------
+/** Everybody awake gets to look ahead, all at once: in a battle of ten thousand units, asking the flow
+	* fields where to steer was a tenth of the tick, one unit after another.  A unit looks for its target here
+	* too, so batches are small: one search takes as long as hundreds of modules with nothing to do. */
+void GameLogic::prepareAwakeRun()
+{
+	extern void AIUpdate_makeRoomForMoodSearches( Int modulesAwake );
+	extern void AIUpdate_countMoodSearches( void );
+
+	const Int MODULES_PER_JOB = 32;
+	std::vector<SleepyEntry> &running = m_awakeRuns[m_awakeRunning];
+	ThePartitionManager->prepareJobGathers();
+	AIUpdate_makeRoomForMoodSearches((Int)running.size());
+	JobSystem::parallel_for((Int)running.size(), MODULES_PER_JOB, prepareAwakeModuleJob, running.data());
+	AIUpdate_countMoodSearches();
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The run says who is next, and with ten thousand units nothing of the next one is in the cache any more:
+	* its update waited on memory two dozen times over.  So each turn asks for a little of the turns to come,
+	* what a module points at only once the module itself is in. */
+inline void GameLogic::prefetchAwakeRun(size_t turnNow) const
+{
+	const size_t TURNS_TO_MODULE = 8;
+	const size_t TURNS_TO_STEP[UpdateModule::PREFETCH_STEPS] = { 6, 4, 2 };
+	const std::vector<SleepyEntry> &running = m_awakeRuns[m_awakeRunning];
+
+	if (turnNow + TURNS_TO_MODULE < running.size())
+		prefetchLine(running[turnNow + TURNS_TO_MODULE].module);
+	for (Int step = 0; step < UpdateModule::PREFETCH_STEPS; ++step)
+	{
+		const size_t turn = turnNow + TURNS_TO_STEP[step];
+		if (turn < running.size() && running[turn].module != NULL)
+			running[turn].module->prefetchUpdate(step);
+	}
+}
+
+// ------------------------------------------------------------------------------------------------
+void GameLogic::runAheadJob(Int index, void *logic)
+{
+	const GameLogic *self = static_cast<const GameLogic *>(logic);
+	const size_t turn = self->m_awakeCursor + index;
+	self->prefetchAwakeRun(turn);
+	if (UpdateModulePtr u = self->m_awakeRuns[self->m_awakeRunning][turn].module)
+		u->runAhead();
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The phase is about to begin: every unit that would touch nothing but itself in it, one that marches on or a
+	* body on the ground, runs now, all at once, and tells the rest of the world of it when its own turn comes. */
+void GameLogic::runPhaseAhead(SleepyUpdatePhase phase)
+{
+	const Int MODULES_PER_JOB = 64;
+	const std::vector<SleepyEntry> &running = m_awakeRuns[m_awakeRunning];
+	const UnsignedInt64 phaseEnd = sleepyKeyOfPriority((m_frame << 2) | (phase + 1));
+	const std::vector<SleepyEntry>::const_iterator end = std::partition_point(running.begin() + m_awakeCursor, running.end(),
+		[phaseEnd](const SleepyEntry &entry) { return entry.key < phaseEnd; });
+	const Int count = (Int)(end - running.begin()) - (Int)m_awakeCursor;
+	// -tracemove latches onto the first blocked unit it meets, so it needs them one after another
+	const Bool tracing = TheGlobalData->m_traceMoveID != 0;
+	JobSystem::parallel_for(count, tracing ? count : MODULES_PER_JOB, runAheadJob, this);
+}
+
+// ------------------------------------------------------------------------------------------------
+void GameLogic::returnAwakeRunsToHeap()
+{
+	for (Int run = 0; run < 2; ++run)
+	{
+		for (std::vector<SleepyEntry>::const_iterator it = m_awakeRuns[run].begin(); it != m_awakeRuns[run].end(); ++it)
+		{
+			if (it->module)
+				addToSleepyHeap(*it);
+		}
+		m_awakeRuns[run].clear();
+	}
+	m_awakeCursor = 0;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** The entry that sorts first of all queued, from the run being walked or the heap; NULL when none is. */
+inline const SleepyEntry *GameLogic::nextSleepyEntry()
+{
+	const std::vector<SleepyEntry> &running = m_awakeRuns[m_awakeRunning];
+	while (m_awakeCursor < running.size() && running[m_awakeCursor].module == NULL)
+		++m_awakeCursor;
+
+	const SleepyEntry *awake = m_awakeCursor < running.size() ? &running[m_awakeCursor] : NULL;
+	const SleepyEntry *asleep = m_sleepyUpdates.empty() ? NULL : &m_sleepyUpdates.front();
+	if (awake == NULL || (asleep != NULL && asleep->key < awake->key))
+		return asleep;
+	return awake;
+}
+
+// ------------------------------------------------------------------------------------------------
+/** u has run and its next frame is set.  One due next frame joins the run collecting for it; a module
+	* that ran late, below one already collected, would break that run's order and goes to the heap. */
+void GameLogic::requeueSleepyUpdate(UpdateModulePtr u)
 {
 	USE_PERF_TIMER(SleepyMaintenance)
 
-	UpdateModulePtr u = m_sleepyUpdates.front().module;
-	DEBUG_ASSERTCRASH(sleepyIndexOf(u) == 0, ("index mismatch: expected %d, got %d\n",0,sleepyIndexOf(u)));
-	return u;
+	const Int place = sleepyIndexOf(u);
+	SleepyEntry e = sleepyEntryAt(place);
+	rekeySleepyEntry(e, u);
+
+	const Int collecting = 1 - m_awakeRunning;
+	std::vector<SleepyEntry> &collected = m_awakeRuns[collecting];
+	const Bool staysAwake = u->friend_getNextCallFrame() == m_sleepyCursorFrame + 1
+												&& (collected.empty() || collected.back().key < e.key);
+
+	if (isAwakePlace(place))
+	{
+		takeFromAwakeRun(place);
+	}
+	else if (staysAwake)
+	{
+		removeFromSleepyHeap(place);
+	}
+	else
+	{
+		m_sleepyUpdates[place] = e;
+		rebalanceSleepyUpdate(place);
+		return;
+	}
+
+	if (staysAwake)
+	{
+		m_sleepySlotIndex[e.slot] = awakePlace(collecting, collected.size());
+		collected.push_back(e);
+	}
+	else
+	{
+		addToSleepyHeap(e);
+	}
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -4222,7 +4568,7 @@ UnsignedInt GameLogic::friend_frameToWakeExactly(UpdateModulePtr u) const
 	if (m_sleepyCursorFrame != now)
 		return now;			// this frame's loop has not begun
 	const Int idx = sleepyIndexOf(u);
-	const UnsignedInt64 tie = idx >= 0 ? (m_sleepyUpdates[idx].key & SLEEPY_KEY_TIE_MASK) : sleepyKeyTie(u);
+	const UnsignedInt64 tie = idx != -1 ? (sleepyEntryAt(idx).key & SLEEPY_KEY_TIE_MASK) : sleepyKeyTie(u);
 	const UnsignedInt64 keyNow = sleepyKeyOfPriority((now << 2) | (u->friend_getPriority() & 3)) | tie;
 	return keyNow > m_sleepyCursor ? now : now + 1;
 }
@@ -4259,13 +4605,13 @@ void GameLogic::friend_awakenUpdateModule(Object* obj, UpdateModulePtr u, Unsign
 	Int idx = sleepyIndexOf(u);
 	if (obj->isInList(&m_objList))
 	{
-		if (idx < 0 || idx >= m_sleepyUpdates.size())
+		if (idx == -1 || idx >= (Int)m_sleepyUpdates.size())
 		{
 			RELEASE_CRASH("fatal error! sleepy update module illegal index.\n");
 			return;
 		}
 
-		if (m_sleepyUpdates[idx].module != u)
+		if (sleepyEntryAt(idx).module != u)
 		{
 			RELEASE_CRASH("fatal error! sleepy update module index mismatch.\n");
 			return;
@@ -4273,10 +4619,19 @@ void GameLogic::friend_awakenUpdateModule(Object* obj, UpdateModulePtr u, Unsign
 
 		// update the value.
 		u->friend_setNextCallFrame(whenToWakeUp);
-		rekeySleepyEntry(m_sleepyUpdates[idx], u);
+		if (isAwakePlace(idx))
+		{
+			SleepyEntry e = takeFromAwakeRun(idx);
+			rekeySleepyEntry(e, u);
+			addToSleepyHeap(e);
+		}
+		else
+		{
+			rekeySleepyEntry(m_sleepyUpdates[idx], u);
 
-		// rebalance.
-		rebalanceSleepyUpdate(idx);
+			// rebalance.
+			rebalanceSleepyUpdate(idx);
+		}
 		
 		// validate. (harmless except in debug mode)
 		validateSleepyUpdate();
@@ -4890,7 +5245,7 @@ static const char *const theAIStateNames[] =
 	"MOVE_AND_EVACUATE_AND_EXIT", "MOVE_AND_DELETE", "ATTACK_AREA", "HACK_INTERNET", "ATTACK_MOVE_TO",
 	"ATTACKFOLLOW_WAYPOINT_PATH_AS_INDIVIDUALS", "ATTACKFOLLOW_WAYPOINT_PATH_AS_TEAM", "FACE_OBJECT",
 	"FACE_POSITION", "RAPPEL_INTO", "COMBATDROP", "EXIT", "PICK_UP_CRATE", "MOVE_AWAY_FROM_REPULSORS",
-	"WANDER_IN_PLACE", "BUSY", "EXIT_INSTANTLY", "GUARD_RETALIATE", "(a subclass's own state)"
+	"WANDER_IN_PLACE", "BUSY", "EXIT_INSTANTLY", "GUARD_RETALIATE", "FETCH_PASSENGER", "(a subclass's own state)"
 };
 static_assert( ARRAY_SIZE( theAIStateNames ) == NUM_AI_STATES + 1, "one name per AIStateType, and one for the rest" );
 static ModuleTally	theStateTally[ NUM_AI_STATES + 1 ];
@@ -5542,6 +5897,19 @@ static Bool hasEnemyInSight( Object *obj )
 	 A dozer and a harvester are left alone: both have a job of their own that earns more than the
 	 crate does.  An aircraft is left alone too, because a crate cannot be claimed from the air, and
 	 so is anything that dies when it fires - a terrorist is worth more than every crate on the map. */
+/** Whether this crate's salvage collide module actually accepts `unit` (e.g. SalvageCrate's INI
+	 requires VEHICLE, so infantry cannot pick it up and must not be sent after it). */
+static Bool salvageCrateAcceptsUnit( const Object *crate, const Object *unit )
+{
+	for( BehaviorModule **m = crate->getBehaviorModules(); *m; ++m )
+	{
+		const CollideModuleInterface *collide = (*m)->getCollide();
+		if( collide != NULL && collide->isSalvageCrateCollide() )
+			return collide->wouldLikeToCollideWith( unit );
+	}
+	return FALSE;
+}
+
 static void salvageCrateCall( Object *crate )
 {
 	const Real SALVAGE_CALL_RADIUS = 150.0f;
@@ -5567,6 +5935,8 @@ static void salvageCrateCall( Object *crate )
 		if( them->isKindOf( KINDOF_DOZER ) || them->isKindOf( KINDOF_HARVESTER ) )
 			continue;
 		if( them->isContained() || them->isEffectivelyDead() || them->isNeutralControlled() )
+			continue;
+		if( !salvageCrateAcceptsUnit( crate, them ) )
 			continue;
 		AIUpdateInterface *ai = them->getAI();
 		if( ai == NULL )
@@ -5732,8 +6102,12 @@ void GameLogic::disabledAndSecondTurns( void )
 	// very bucket, past the end the walk started from, as it lands ahead of the old walk's position.
 	Int inBucket = (Int)bucket.size() - 1;
 	size_t inDisabled = 0;
+	const Int TURNS_AHEAD = 8;		// five hundred objects of ten thousand, none of them in the cache
 	while( inBucket >= 0 || inDisabled < m_disabledScratch.size() )
 	{
+		const Object *coming = inBucket >= TURNS_AHEAD ? findObjectByID( bucket[ inBucket - TURNS_AHEAD ] ) : NULL;
+		if( coming != NULL )
+			coming->prefetchHotFields();
 		Object *turnObj = inBucket >= 0 ? findObjectByID( bucket[ inBucket ] ) : NULL;
 		if( inBucket >= 0 && turnObj == NULL )
 		{
@@ -6178,17 +6552,14 @@ void GameLogic::update( void )
 
 	tSleepyStart = Clock_Ticks();
 	{
+		beginAwakeRun( now );
+		prepareAwakeRun();
 		m_sleepyCursorFrame = now;
 		m_sleepyCursor = 0;
-		while (!m_sleepyUpdates.empty())
+		Int phaseToRunAhead = PHASE_INITIAL;
+		while (const SleepyEntry *entry = nextSleepyEntry())
 		{
-			UpdateModulePtr u = peekSleepyUpdate();
-
-			if (!u)
-			{
-				DEBUG_CRASH(("Null update. should not happen."));
-				continue;
-			}
+			UpdateModulePtr u = entry->module;
 
 			// we're done, everyone else is sleeping.
 			// break from the loop BEFORE we pop this item off.
@@ -6198,15 +6569,14 @@ void GameLogic::update( void )
 			}
 			// the furthest the loop has come: a module pushed mid-frame below it runs late, and must not
 			// pull the cursor back over turns already taken
-			if (m_sleepyUpdates.front().key > m_sleepyCursor)
-				m_sleepyCursor = m_sleepyUpdates.front().key;
+			if (entry->key > m_sleepyCursor)
+				m_sleepyCursor = entry->key;
 
-			// unless this module sorts first again, one of the two below it is the next to run, and its
-			// first read is its own fields; the update in between is long enough to have the line in
-			if (m_sleepyUpdates.size() > 1)
-				GL_PREFETCH(m_sleepyUpdates[1].module);
-			if (m_sleepyUpdates.size() > 2)
-				GL_PREFETCH(m_sleepyUpdates[2].module);
+			// by the key, not the module's phase: one left over from an earlier frame goes before everybody,
+			// and a phase begun with it would run each unit's march and its physics at the same time
+			for (; phaseToRunAhead <= PHASE_PHYSICS && entry->key >= sleepyKeyOfPriority((now << 2) | phaseToRunAhead); ++phaseToRunAhead)
+				runPhaseAhead((SleepyUpdatePhase)phaseToRunAhead);
+			prefetchAwakeRun(m_awakeCursor);
 
 			UpdateSleepTime sleepLen = UPDATE_SLEEP_NONE;	// default, if it is disabled.
 
@@ -6214,7 +6584,8 @@ void GameLogic::update( void )
 			// TheSuperHackers @bugfix The disabled-types-to-process mask is now exclusive. A module
 			// used to keep updating as long as the object carried any one of the types it whitelists,
 			// even while a second, unlisted disable was also in force. Every set bit must be listed.
-			if (!dis.any() || u->getDisabledTypesToProcess().testForAll(dis))
+			// One that ran ahead and was disabled since has moved already, and only its turn tells the world.
+			if (!dis.any() || u->getDisabledTypesToProcess().testForAll(dis) || u->hasRunAhead())
 			{
 				USE_PERF_TIMER(GameLogic_update_sleepy)
 
@@ -6289,12 +6660,7 @@ void GameLogic::update( void )
 
 			// else defer it till next frame and re-push it
 			u->friend_setNextCallFrame(now + sleepLen);
-			// u's own slot, which is not slot 0 when its update pushed or woke a module that sorts ahead
-			// of it.  The rebalance used to stay at 0 regardless, which left u, now later, above entries
-			// that sort before it: a heap that broke its own order there and ran them by layout.
-			const Int idx = sleepyIndexOf(u);
-			rekeySleepyEntry(m_sleepyUpdates[idx], u);
-			rebalanceSleepyUpdate(idx);
+			requeueSleepyUpdate(u);
 		}
 		m_sleepyCursor = ~(UnsignedInt64)0;	// this frame's turns are over
 	}
@@ -6319,9 +6685,6 @@ void GameLogic::update( void )
 	{
 		ThePartitionManager->UPDATE();
 	}
-
-	// the radar's fogged contacts, against the shroud the partition update just settled
-	RadarCoverageBehavior::sweep();
 
 	tPartition = Clock_Ticks();
 
@@ -6512,6 +6875,10 @@ void GameLogic::registerObject( Object *obj )
 	// add object to lookup table
 	addObjectToLookupTable( obj );
 
+	// a job that weighs it as a target only reads these tables
+	extern void AI_prewarmTargetTables( const Object *o );	// AI.cpp
+	AI_prewarmTargetTables( obj );
+
 	// and to the end-of-frame pass's index, which a load rebuilds once every ID is the save's
 	if( !m_objIndexStale )
 	{
@@ -6592,6 +6959,10 @@ void GameLogic::destroyObject( Object *obj )
 	// if already flagged for destruction, ignore
 	if (!obj || obj->isDestroyed())
 		return;
+
+	// sold, or a supply pile taken to the last box; one that died told its orders in Object::onDie
+	if( !obj->isEffectivelyDead() )
+		FogOrder_structureGone( obj );
 
 	// run the object onDestroy event if provied
 	for (BehaviorModule** m = obj->getBehaviorModules(); *m; ++m)
@@ -7461,13 +7832,16 @@ void GameLogic::prepareLogicForObjectLoad( void )
 	* 28: xfer m_extremeAI
 	* 29: xfer TheKothDirector
 	* 30: xfer TheDeathmatchDirector
+	* 31: xfer m_aiSurrender
+	* 32: xfer m_fearlessAI
+	* 33: xfer m_autoTunneling and m_unitRepeat
 	*/
 // ------------------------------------------------------------------------------------------------
 void GameLogic::xfer( Xfer *xfer )
 {
 
 	// version
-	const XferVersion currentVersion = 30;
+	const XferVersion currentVersion = 33;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -7931,6 +8305,8 @@ void GameLogic::xfer( Xfer *xfer )
     // The sleepy update heap as it stands.  Modules due on the same frame and phase run in the order
     // the heap gives them up, which depends on how it was built; a heap rebuilt from the object list
     // on load runs them in another order than the game that was saved.
+    if ( xfer->getXferMode() == XFER_SAVE )
+      returnAwakeRunsToHeap();
     UnsignedInt sleepyCount = (UnsignedInt)m_sleepyUpdates.size();
     xfer->xferUnsignedInt( &sleepyCount );
     if ( xfer->getXferMode() == XFER_SAVE )
@@ -8019,6 +8395,27 @@ void GameLogic::xfer( Xfer *xfer )
     xfer->xferSnapshot( TheDeathmatchDirector );
   else if ( xfer->getXferMode() == XFER_LOAD )
     TheDeathmatchDirector->reset();	// the same
+
+  if ( version >= 31 )
+    xfer->xferBool( &m_aiSurrender );
+  else if ( xfer->getXferMode() == XFER_LOAD )
+    m_aiSurrender = TRUE;
+
+  if ( version >= 32 )
+    xfer->xferBool( &m_fearlessAI );
+  else if ( xfer->getXferMode() == XFER_LOAD )
+    m_fearlessAI = FALSE;	// a save from before the box played the waves it always did
+
+  if ( version >= 33 )
+  {
+    xfer->xferBool( &m_autoTunneling );
+    xfer->xferBool( &m_unitRepeat );
+  }
+  else if ( xfer->getXferMode() == XFER_LOAD )
+  {
+    m_autoTunneling = TRUE;	// a save from before the boxes had both
+    m_unitRepeat = TRUE;
+  }
 
 }  // end xfer
 

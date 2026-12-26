@@ -81,6 +81,7 @@
 #include "GameLogic/AIPathfind.h"			///< For AI debug (yes, I'm cheating for now)
 #include "GameLogic/ExperienceTracker.h"
 #include "GameLogic/GameLogic.h"
+#include "GameLogic/GhostObject.h"
 #include "GameLogic/Module/AIUpdate.h"
 #include "GameLogic/Module/BodyModule.h"
 #include "GameLogic/Module/ContainModule.h"
@@ -147,10 +148,13 @@ Bool W3DView::drawsDrawables( void )
 /* The camera's own clock: the wall clock, and while a -video range records the time of the picture
 	 being drawn, which is what the footage shows however long the picture took to draw and save.  A
 	 scripted pan that freezes the logic keeps the wall clock: the picture's time stands still with the
-	 logic, and W3DDisplay::draw loops until the pan is done. */
+	 logic, and W3DDisplay::draw loops until the pan is done.  A skipped scene (Space, CutsceneSkip_start)
+	 runs its logic as fast as the machine goes, so its camera keeps the logic's time too and lands with
+	 the script that waits for it. */
 static Bool onPictureClock( View *view )
 {
-	return GameEngine_isVideoFrame() && !( view->isTimeFrozen() && !view->isCameraMovementFinished() );
+	return ( GameEngine_isVideoFrame() || CutsceneSkip_active() )
+		&& !( view->isTimeFrozen() && !view->isCameraMovementFinished() );
 }
 
 static UnsignedInt cameraClockMilliseconds( View *view )
@@ -441,12 +445,11 @@ void W3DView::setOrigin( Int x, Int y)
 /** @todo This is inefficient. We should construct the matrix directly using vectors. */
 //-------------------------------------------------------------------------------------------------
 #define MIN_CAPPED_ZOOM (0.5f) //WST 10.19.2002. JSC integrated 5/20/03.
-// how far past the map's default max camera height the player may zoom out by hand.
-// only the manual zoom limit is stretched - the default/scripted views still use
-// m_maxHeightAboveGround, so a map still opens framed the way its author meant it to.
-// 2.9 puts the ceiling at 899 over GameData.ini's MaxCameraHeight of 310; it was 3.2 (992).
-// The wheel keeps EA's 10 unit step (View.cpp).
-#define ZOOM_OUT_LIMIT_FACTOR (2.9f)
+// How far past the map's default max camera height the player may zoom out by hand is View's
+// VIEW_ZOOM_OUT_LIMIT_FACTOR, scaled by the launcher's -cameraZoomOut (getZoomOutLimit).  Only the
+// manual zoom limit is stretched - the default/scripted views still use m_maxHeightAboveGround, so a
+// map still opens framed the way its author meant it to.  The wheel keeps EA's 10 unit step
+// (View.cpp).
 void W3DView::buildCameraTransform( Matrix3D *transform, CameraTransformSource source )
 {
 	Vector3 sourcePos, targetPos;
@@ -693,8 +696,7 @@ void W3DView::buildCameraTransform( Matrix3D *transform, CameraTransformSource s
 	* moved the view, to know where the draw will put it. */
 //-------------------------------------------------------------------------------------------------
 /** The part of a view the interface leaves open, in screen pixels: the whole view less the command
-	* bar's window along the bottom under Classic (wherever its stage put it), or the Red Alert style
-	* sidebar and the strip under it (HudLayoutForScreen, every HudWidth).  A hidden bar covers nothing. */
+	* bar's window along the bottom (wherever its stage put it).  A hidden bar covers nothing. */
 static IRegion2D cameraOpenView( Int originX, Int originY, Int width, Int height )
 {
 	IRegion2D open;
@@ -708,22 +710,10 @@ static IRegion2D cameraOpenView( Int originX, Int originY, Int width, Int height
 	if (bar == NULL || CinemaDirector_isHudHidden() || TheDisplay == NULL)
 		return open;
 
-	if (TheControlBar->isSidebarLayout())
-	{
-		HudLayoutRects r;
-		HudLayoutForScreen( TheDisplay->getWidth(), TheDisplay->getHeight(), HUD_LAYOUT_SIDEBAR, TheGlobalData->m_hudWidth, &r );
-		if (r.sidebar.lo.x > open.lo.x)
-			open.hi.x = min( open.hi.x, r.sidebar.lo.x );
-		if (r.strip.lo.y > open.lo.y)
-			open.hi.y = min( open.hi.y, r.strip.lo.y );
-	}
-	else
-	{
-		Int x, y;
-		bar->winGetScreenPosition( &x, &y );
-		if (y > open.lo.y)
-			open.hi.y = min( open.hi.y, y );
-	}
+	Int x, y;
+	bar->winGetScreenPosition( &x, &y );
+	if (y > open.lo.y)
+		open.hi.y = min( open.hi.y, y );
 	return open;
 }
 
@@ -826,8 +816,7 @@ void W3DView::calcCameraConstraints()
 		}
 
 		/* Retail held every side of the world to that one distance, so the bar over the bottom of the
-			 screen hid the map's last rows at the bottom edge, and the Red Alert style sidebar a strip at
-			 the right one: only hiding the interface showed them.  Each side now goes as far as the part
+			 screen hid the map's last rows at the bottom edge: only hiding the interface showed them.  Each side now goes as far as the part
 			 of the view the interface leaves open needs to bring the map's edge up to it, the same 5%
 			 short of that edge as retail stops short of the screen's, and never less far than retail did.
 			 The open view's edges are measured on the ground through their midpoints and taken along the
@@ -1511,6 +1500,24 @@ static void drawDrawable( Drawable *draw, void *userData )
 
 }  // end drawDrawable
 
+/// GameClient::iterateDrawablesInRegion's job: drawDrawable for one whose draw is its own affair
+static Bool drawDrawableInJob( Drawable *draw, void *view )
+{
+	if (!draw->canDrawInJob())
+		return FALSE;
+	// the frame's own guard is the main thread's alone, and which units are drawn differs by seat
+	Thing::CachePeek drawingLeavesNoCache;
+	drawDrawable( draw, view );
+	return TRUE;
+}
+
+static void drawDrawablesInRegion( Region3D &region, View *view )
+{
+	Drawable::stepDrawClock();
+	W3DModelDraw::startDrawPass();
+	TheGameClient->iterateDrawablesInRegion( &region, drawDrawable, view, drawDrawableInJob );
+}
+
 // ------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 static void drawTerrainNormal( Drawable *draw, void *userData )
@@ -2108,7 +2115,7 @@ void W3DView::update(void)
 		Region3D wholeMap;
 		getWholeMapRegion( wholeMap );
 		if (drawsDrawables())
-			TheGameClient->iterateDrawablesInRegion( &wholeMap, drawDrawable, this );
+			drawDrawablesInRegion( wholeMap, this );
 		return;
 	}
 
@@ -2426,7 +2433,7 @@ void W3DView::update(void)
 		if (TheInGameUI->isScrolling())
 		{
 			// if scrolling, only adjust if we're too close or too far
-			if (m_scrollAmount.length() < m_scrollAmountCutoff || (m_currentHeightAboveGround < m_minHeightAboveGround) || (TheGlobalData->m_enforceMaxCameraHeight && m_currentHeightAboveGround > m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR))
+			if (m_scrollAmount.length() < m_scrollAmountCutoff || (m_currentHeightAboveGround < m_minHeightAboveGround) || (TheGlobalData->m_enforceMaxCameraHeight && m_currentHeightAboveGround > getZoomOutLimit()))
 			{
 				Real zoomAdj = (desiredZoom - m_zoom)*cameraAdjustSpeed;
 				if (fabs(zoomAdj) >= 0.0001)	// only do positive
@@ -2502,7 +2509,7 @@ void W3DView::update(void)
 	// render all of the visible Drawables
 	/// @todo this needs to use a real region partition or something
 	if (drawsDrawables())
-		TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawDrawable, this );
+		drawDrawablesInRegion( axisAlignedRegion, this );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2697,8 +2704,11 @@ void W3DView::recordPostDraw( void )
 	Int64 tIconStart = Clock_Ticks();
 #endif
 	TheDisplay->beginRecording( &m_postDraw );
+	// a crowd's health bars are three rectangles each, and one after another they are one draw
+	TheDisplay->beginBatch2D();
 	TheGameClient->iterateDrawablesInRegion( &axisAlignedRegion, drawablePostDraw, this );
 	TheGameClient->flushTextBearingDrawables();
+	TheDisplay->endBatch2D();
 	TheDisplay->endRecording();
 
 	// a picture drawn again beside the tick (phase 4) moves this list with its camera, by how far
@@ -3079,6 +3089,7 @@ void W3DView::draw( void )
 	// rotation or zoom keeps the sync point's layout; recording world anchors per entry fixes both
 	const ICoord2D shift = overlayShift();
 	TheDisplay->replayShifted( m_postDraw, shift.x, shift.y );
+	Direct3D11_World_Overlays_Drawn();
 
 	// Render 2D scene
 	W3DDisplay::m_2DScene->doRender( m_2DCamera );
@@ -3320,8 +3331,8 @@ void W3DView::setHeightAboveGround(Real z)
 		if (m_heightAboveGround < m_minHeightAboveGround)
 			m_heightAboveGround = m_minHeightAboveGround;
 
-		if (m_heightAboveGround > m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR)
-			m_heightAboveGround = m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR;
+		if (m_heightAboveGround > getZoomOutLimit())
+			m_heightAboveGround = getZoomOutLimit();
 
 	}  // end if
 
@@ -3390,13 +3401,13 @@ void W3DView::setZoomToDefault( void )
 }
 
 //-------------------------------------------------------------------------------------------------
-/** As far out as the wheel itself may go: the manual limit stretches the map's own maximum by
-ZOOM_OUT_LIMIT_FACTOR, and this is where a game opens when StartAtMaxZoom is on. */
+/** As far out as the wheel itself may go: getZoomOutLimit is the map's own maximum stretched by
+VIEW_ZOOM_OUT_LIMIT_FACTOR and the launcher's -cameraZoomOut, and this is where a game opens when
+StartAtMaxZoom is on. */
 //-------------------------------------------------------------------------------------------------
 void W3DView::setZoomToMax( void )
 {
-	setZoomToHeight( m_zoomLimited ? m_maxHeightAboveGround * ZOOM_OUT_LIMIT_FACTOR
-														 : m_maxHeightAboveGround );
+	setZoomToHeight( m_zoomLimited ? getZoomOutLimit() : m_maxHeightAboveGround );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -3467,6 +3478,30 @@ View::WorldToScreenReturn W3DView::worldToScreenTriReturn( const Coord3D *w, ICo
 
   return WTS_INVALID;
 }  // end worldToScreenTriReturn
+
+//-------------------------------------------------------------------------------------------------
+//-------------------------------------------------------------------------------------------------
+Bool W3DView::worldToScreenScaled( const Coord3D &world, Coord2D *pixel, Real *pixelsPerUnit )
+{
+	if( m_3DCamera == NULL )
+		return FALSE;
+
+	const Vector3 point( world.x, world.y, world.z );
+	Vector3 logical;
+	const CameraClass::ProjectionResType projection = m_3DCamera->Project( logical, point );
+	if( projection != CameraClass::INSIDE_FRUSTUM && projection != CameraClass::OUTSIDE_FRUSTUM )
+		return FALSE;
+	pixel->x = m_originX + ( logical.X + 1.0f ) * 0.5f * getWidth();
+	pixel->y = m_originY + ( 1.0f - logical.Y ) * 0.5f * getHeight();
+
+	// the view plane is a unit from the camera, which looks down its own -Z
+	Vector3 inCamera;
+	Matrix3D::Inverse_Transform_Vector( m_3DCamera->Get_Transform(), point, &inCamera );
+	Vector2 planeLow, planeHigh;
+	m_3DCamera->Get_View_Plane( planeLow, planeHigh );
+	*pixelsPerUnit = getHeight() / ( ( planeHigh.Y - planeLow.Y ) * -inCamera.Z );
+	return TRUE;
+}
 
 //-------------------------------------------------------------------------------------------------
 /** Using the W3D camera translate the screen coord to world coord */
@@ -3624,9 +3659,21 @@ Int W3DView::iterateDrawablesInRegion( IRegion2D *screenRegion,
 //-------------------------------------------------------------------------------------------------
 Drawable *W3DView::pickDrawable( const ICoord2D *screen, Bool forceAttack, PickType pickType )
 {
+	const DrawableInfo *drawInfo = pickRenderObject( screen, forceAttack, pickType );
+	return drawInfo ? drawInfo->m_drawable : NULL;
+}
+
+//-------------------------------------------------------------------------------------------------
+Bool W3DView::pickRememberedStructure( const ICoord2D *screen, RememberedStructure *remembered )
+{
+	const DrawableInfo *drawInfo = pickRenderObject( screen, FALSE, PICK_TYPE_SELECTABLE );
+	return drawInfo && drawInfo->m_ghostObject && drawInfo->m_ghostObject->recall( remembered );
+}
+
+//-------------------------------------------------------------------------------------------------
+const DrawableInfo *W3DView::pickRenderObject( const ICoord2D *screen, Bool forceAttack, PickType pickType )
+{
 	RenderObjClass *renderObj = NULL;
-	Drawable *draw = NULL;
-	DrawableInfo *drawInfo = NULL;
 
 	// sanity
 	if( screen == NULL )
@@ -3660,21 +3707,14 @@ Drawable *W3DView::pickDrawable( const ICoord2D *screen, Bool forceAttack, PickT
 	//Don't check against translucent or hidden objects
 	RayCollisionTestClass raytest(lineseg,&result,COLL_TYPE_ALL,false,false);
 
-	if( W3DDisplay::m_3DScene->castRay( raytest, false, (Int)pickType ) )
+	if( W3DDisplay::m_3DScene->castRay( raytest, (Int)pickType ) )
 		renderObj = raytest.CollidedRenderObj;
 
-	// for right now there is no drawable data in a render object which is			 	// if we've found a render object, return our drawable associated with it,
-
+	// for right now there is no drawable data in a render object which is
 	// the terrain, therefore the userdata is NULL
 	/// @todo terrain and picking!
-	if( renderObj )
-		drawInfo = (DrawableInfo *)renderObj->Get_User_Data();
-	if (drawInfo)
-		draw=drawInfo->m_drawable;
-
-	return draw;
-
-}  // end pickDrawable
+	return renderObj ? (const DrawableInfo *)renderObj->Get_User_Data() : NULL;
+}
 
 //-------------------------------------------------------------------------------------------------
 /** convert a pixel (x,y) to a location in the world on the terrain.

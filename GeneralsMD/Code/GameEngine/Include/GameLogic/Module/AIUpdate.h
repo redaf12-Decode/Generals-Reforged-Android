@@ -42,6 +42,7 @@
 
 class AIGroup;
 class AIStateMachine;
+struct AttackPathRequest;
 class AttackPriorityInfo;
 class CrowdCorridor;
 class DamageInfo;
@@ -66,6 +67,7 @@ class JetAIUpdate;
 enum AIStateType : Int;
 enum HordeActionType : Int;
 enum ObjectID : Int;
+enum TouchEffect : Int;
 
 
 //-------------------------------------------------------------------------------------------------
@@ -284,6 +286,7 @@ protected:
 	virtual void privateGetHealed( Object *healDepot, CommandSourceType cmdSource );		///< get healed at heal depot
 	virtual void privateGetRepaired( Object *repairDepot, CommandSourceType cmdSource );///< get repaired at repair depot
 	virtual void privateEnter( Object *obj, CommandSourceType cmdSource );							///< enter the given object
+	virtual void privateFetchPassenger( Object *passenger, CommandSourceType cmdSource );	///< go to the given object and take it in
 	virtual void privateDock( Object *obj, CommandSourceType cmdSource );							///< get near given object and wait for enter clearance
 	virtual void privateExit( Object *objectToExit, CommandSourceType cmdSource );			///< get out of this Object
 	virtual void privateExitInstantly( Object *objectToExit, CommandSourceType cmdSource );			///< get out of this Object this frame
@@ -359,6 +362,7 @@ public:
 
 	// AI Interface implementation -----------------------------------------------------------------------
 	virtual Bool isIdle() const;
+	virtual Bool isHoldingOrder() const { return FALSE; }	///< an order waits for something the unit has to finish first, as a landing Chinook's does
 	virtual Bool isAttacking() const;
 	virtual Bool isClearingMines() const;
 	virtual Bool isTaxiingToParking() const { return FALSE; } //only applies to jets interacting with runways.
@@ -401,6 +405,8 @@ public:
 	void ignoreObstacleID( ObjectID id );			///< tell the pathfinder to ignore the given object as an obstacle
 	
 	AIStateType getAIStateType() const;							///< What general state is the AIState Machine in?
+	Bool isFollowingDrawnPath() const;							///< Is it on a waypoint path a map's maker drew, not a skirmish approach, or off to the one waypoint a map's script named?
+	void headForScriptWaypoint( const Waypoint *way );	///< the move it was just ordered on is a map script's, to this waypoint
 
 	AsciiString getCurrentStateName(void) const { return m_stateMachine->getCurrentStateName(); }
 
@@ -486,11 +492,14 @@ public:
 private:
 	Bool computePath( PathfindServicesInterface *pathfinder, Coord3D *destination );	///< computes path to destination, returns false if no path
 	Bool computeAttackPath(PathfindServicesInterface *pathfinder,  const Object *victim, const Coord3D* victimPos );	///< computes path to attack the current target, returns false if no path
+	Bool attackPathFlies( void ) const;
+	Coord3D attackPathTarget( const Object *victim, const Coord3D *victimPos ) const;
 #ifdef ALLOW_SURRENDER
 	void doSurrenderUpdateStuff();
 #endif
 
 public:
+	Bool describeAttackPath( AttackPathRequest &request ) const;	///< the attack path its turn in the queue will ask for; FALSE for none
 	void doPathfind( PathfindServicesInterface *pathfinder ); 
 	void requestPath( Coord3D *destination, Bool isGoalDestination );	///< Queues a request to pathfind to destination.
 	void requestAttackPath( ObjectID victimID, const Coord3D* victimPos );	///< computes path to attack the current target, returns false if no path
@@ -581,6 +590,27 @@ public:
 	void friend_setGoalObject(Object *obj);
 
 	virtual Bool processCollision(PhysicsBehavior *physics, Object *other); ///< Returns true if the physics collide should apply the force.  Normally not.  jba.
+	/** What processCollision would do, for two living units. It only reads: PartitionManager's jobs ask it,
+		so a touch that changes nothing never reaches the logic thread. */
+	TouchEffect getTouchEffect(Object *other) const;
+	/// the AI's part of Object::isOrdinaryInCrowd
+	Bool isOrdinaryInCrowd() const;
+	void prefetchCrowdFields() const;				///< what isOrdinaryInCrowd and isMoving read
+	/** Two units going nowhere, dx and dy apart, leave each other where they are. radii is both bounding
+		circles' together, which counts between two vehicles only. */
+	static Bool standApart(Real dx, Real dy, Bool betweenVehicles, Real radii);
+	/// a touch that does no more than turn the unit aside or hold it up, as a job worked it out
+	struct LightTouch
+	{
+		Coord2D	m_away;							///< with m_stepsAside: see sideStepFrom
+		Real		m_allowedSpeed;			///< with m_heldUp: as fast as it may go and not run into him
+		Bool		m_stepsAside;
+		Bool		m_heldUp;
+		Bool		m_byParked;					///< with m_heldUp: he is going nowhere
+	};
+	/// for an effect of TOUCH_STEPS_ASIDE or TOUCH_HOLDS_UP; it only reads
+	LightTouch describeLightTouch(TouchEffect effect, Object *other) const;
+	void takeLightTouch(const LightTouch &touch);
 	ObjectID getIgnoredObstacleID( void ) const;
 	/// a soldier last ordered in a group with no vehicle stops on one cell (Pathfinder::getRadiusAndCenter)
 	Bool isCompactGoal( void ) const { return m_compactGoal; }
@@ -610,9 +640,16 @@ public:
 	const ICoord2D *getPathfindGoalCell(void) const {return &m_pathfindGoalCell;}
 
 	/// Return true if our path has higher priority.
-	Bool hasHigherPathPriority(AIUpdateInterface *otherAI) const;
+	Bool hasHigherPathPriority(const AIUpdateInterface *otherAI) const;
 	void setFinalPosition(const Coord3D *pos) { m_finalPosition = *pos; m_doFinalPosition = false;}
 
+	virtual void prepareUpdate();						///< asks the flow field where the unit will steer for, and looks at the crowd round it and for a target
+	virtual void prefetchUpdate(Int step) const;
+	virtual void runAhead();								///< the whole update but for the turrets, for a unit marching on undisturbed
+	void prefetchGroundMovement() const;		///< what Pathfinder::updatePos reads of a unit its physics moved
+	Bool hasHeldDrive() const;							///< this frame's drive waits for the physics (doLocomotor)
+	Bool mayRunHeldDriveInJob() const;			///< and touches nothing but this unit
+	void runHeldDrive();										///< for the physics to call before its own run
 	virtual UpdateSleepTime update( void );	///< update this object's AI
 
 	/// if we are attacking "fromID", stop that and attack "toID" instead
@@ -676,10 +713,19 @@ public:
 	/** Whether getNextMoodTarget( TRUE, calledDuringIdle ) would get as far as its search, asking
 		nothing that writes: TRUE for an idle check by the clock, FALSE for an attack move's scan. */
 	Bool wouldSearchForMoodTarget( Bool calledDuringIdle );
-	/** Whether this unit's attack move looks for a target in its update this frame. */
-	Bool attackMoveScansThisFrame( UnsignedInt now );
+	/** How this unit's attack move looks for a target in its update this frame. */
+	AttackMoveScan getAttackMoveScan( UnsignedInt now );
+	/** Whether a turret with nothing to shoot looks for a target this frame, whatever the unit under it does. */
+	Bool turretLooksForTargets( UnsignedInt now ) const;
+	/** Whether the unit drives up to its target and lets its turret take what it passes (AIAttackApproachTargetState). */
+	Bool looksForTurretTargetOnTheWay() const;
 	/** findClosestEnemy for scan, with its arc filter; job is NULL on the logic thread. */
 	Object *runMoodScan( const MoodScan &scan, AI::ScanJob *job );
+	/** This frame's attack move scan ran ahead with nobody shooting at us, looked all round and met nobody, not
+		even one the fog might hide: that question is asked again on the logic thread. */
+	Bool foundNobodyAhead() const;
+	/// ... and if so it is the scan's answer, with the mood clock set on as getNextMoodTarget would have
+	Bool takeNobodyAhead();
 	/** This frame's place in the mood searches run ahead, or a frame that is not now. */
 	UnsignedInt		m_moodBatchFrame;
 	Int						m_moodBatchIndex;
@@ -743,10 +789,25 @@ protected:
 	AttitudeType getAttitude( void ) const;				///< get the current behavior modifier state.
 
 	Bool blockedBy(Object *other); ///< Returns true if we are blocked by "other"
+	Bool wouldBeBlockedBy(const Object *other, Bool &meetsHeadOn) const; ///< blockedBy, writing nothing: meetsHeadOn turns TRUE when other drives straight at us
+	Bool walksRound(const Object *other) const;			///< a soldier touching a vehicle: he steps aside and is never blocked by it
+	Bool edgesAwayFrom(const Object *other) const;	///< a vehicle on a flow route touching another: it steps aside and may be blocked too
+	Bool onlyWaitsBehind(Object *other) const;			///< blocked by him, and nobody is due to be asked to move
+	Coord2D sideStepFrom(const Object *other) const;	///< one unit straight away from him, nothing when we stand on him
+	void addSideStep(const Coord2D &away);
+	void holdUp(Real allowedSpeed, Bool byParked);
 	Bool needToRotate(void); ///< Returns true if we are not pointing in the right direction for movement.
 	Real calculateMaxBlockedSpeed(Object *other) const;
 
+	Bool isMarchUneventful();
+	// the three parts of update(), in its order
+	UpdateSleepTime decide();
+	UpdateSleepTime updateTurrets();
+	UpdateSleepTime act();
+
 	virtual UpdateSleepTime doLocomotor();	// virtual so subclasses can override
+	Bool mayHoldDrive() const;
+	void finishDrive(Bool blocked, const Coord3D &posBefore, Bool wasBlocked);
 	void chooseGoodLocomotorFromCurrentSet();
 
 	void setLastCommandSource( CommandSourceType source );
@@ -854,6 +915,14 @@ private:
 			bend - happens in here and expresses itself as those two numbers, because that is the whole
 			interface the locomotor gives us. */
 	void crowdSteer( Coord3D& goalPos, Real& speed );
+
+	/** The band under the route and this unit's lane on it, measured and taken up on a route's first frame.
+			Returns the sample beside the unit, or -1 where there is no road to share. */
+	Int takeCrowdLane();
+	void scanCrowd( Int sample );
+	void scanCrowdAhead();
+	void searchMoodAhead();
+	Bool isCrowdScanDue() const;
 
 	/// throw the measured band away; the next frame that needs one measures the new route
 	void crowdReleaseCorridor( void );
@@ -982,6 +1051,7 @@ private:
 		Real			packHi;
 	};
 	CrowdScan		m_crowdScan;
+	UnsignedInt	m_crowdScanFrame;						///< when it was taken; means something within that tick alone, so it is not saved.
 	/* Being stuck, and getting out of it.  None of this is part of the crowd model: a unit that has
 			stopped without a collision to show for it is not a crowd problem, it is the problem, and
 			until this was pulled out of the crowd model it was only ever asked about units that happened
@@ -1005,6 +1075,19 @@ private:
 	UnsignedInt	m_rescueUntil;							///< frame that manoeuvre gives up (0 = not backing out).
 	UnsignedInt	m_rescueCool;								///< no second drastic thing before this frame.
 	Bool				m_repathAsked;							///< crowdRepath ran this doLocomotor; keep its blocked count for the move state.
+	/// a drive doLocomotor decided and left to the unit's physics, which runs it on the job pool; never outlives its frame, so never saved
+	struct HeldDrive
+	{
+		UnsignedInt	frame;								///< the frame it is for
+		Coord3D			goalPos;
+		Real				distToGoal;
+		Real				speed;
+		Bool				blocked;
+		Bool				wasBlocked;						///< -tracemove
+		Coord3D			posBefore;						///< -tracemove
+	};
+	HeldDrive		m_heldDrive;
+	Bool				m_addsToCongestion;					///< doLocomotor asks update() to tell the flow field; spent within the update, so never saved
 	Real				m_bumpSpeedLimit;						///< Max speed after bumping a unit.
 	UnsignedInt	m_ignoreCollisionsUntil;		///< Timer to cheat if we get stuck.
 	/**
@@ -1035,6 +1118,7 @@ private:
 	Bool				m_hasTunnelTrip;						///< True from the order to enter a tunnel until the walk from the exit to m_tunnelTripGoal is ordered.
 	TunnelTripEnd	m_tunnelTripEnd;					///< How the last leg from the far mouth to m_tunnelTripGoal is walked.
 	ObjectID		m_tunnelTripTarget;					///< What a TUNNEL_TRIP_ENTER goes into once out of the far mouth.
+	ObjectID		m_tunnelTripEntrance;				///< The near mouth while a fighting trip attack-moves to it; the enter is ordered once it is idle there.
 	Bool				m_isSeekingGarrison;				///< True from the auto garrison key until the unit is inside, is out of seats or is given another order.
 	Coord3D			m_garrisonSearchCenter;			///< Where the unit stood when the key was pressed; the area it searches is around this.
 	std::vector<ObjectID>	m_garrisonSearchTried;	///< The buildings this search has walked to, each only once, which is what ends it.

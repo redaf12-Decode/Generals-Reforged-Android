@@ -74,7 +74,7 @@ static NameKeyType buttonMapStartPositionID[MAX_SLOTS] = { NAMEKEY_INVALID,NAMEK
 void positionStartSpots( AsciiString mapName, GameWindow *buttonMapStartPositions[], GameWindow *mapWindow);
 static const char *layoutFilename = "LanGameOptionsMenu.wnd";
 static const char *parentName = "LanGameOptionsMenuParent";
-// the map list takes the seat table's place and the map's (Tools/mapselect_layout.py), so the whole
+// the map list takes the seat table's place and the map's, so the whole
 // table, the map, its name and Select Map go while it is open; the Map Preview heading stays
 static const char *gadgetsToHide[] =
 {
@@ -90,6 +90,7 @@ static const char *gadgetsToHide[] =
 	"ButtonStart",
 	"ButtonBack",		// the room's way out: the picker's hint takes the foot's left
 	"ButtonCommunicator",
+	"ButtonPresets",
 
 	NULL // keep this last
 };

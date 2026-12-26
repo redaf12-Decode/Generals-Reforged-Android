@@ -139,10 +139,15 @@ Bool UserPreferences::load(AsciiString fname)
 		while( fgets( buf, LINE_LEN, fp ) != NULL )
 		{
 			AsciiString line = buf;
+			// a Random pool of every mod's armies, written by their names, is longer than the buffer
+			while( strchr( buf, '\n' ) == NULL && fgets( buf, LINE_LEN, fp ) != NULL )
+				line.concat( buf );
 			line.trim();
 
 			AsciiString key, val;
 			line.nextToken(&key, "=");
+			if (line.isEmpty())
+				continue;		// no "=": nothing to step over
 			val = line.str() + 1;
 
 			key.trim();
@@ -542,10 +547,9 @@ Int CustomMatchPreferences::getPreferredFaction(void)
 		else if (TheGameInfo && TheGameInfo->oldFactionsOnly() && !fac->isOldFaction())
 			ret = PLAYERTEMPLATE_RANDOM;
 		else {
-			// Prevent from loading the disabled Generals, in case you had previously selected one as your preferred faction.
-			// This is also enforced at GUI setup (GUIUtil.cpp and GameLogic.cpp).
-			// @todo: unlock these when something rad happens
-			Bool disallowLockedGenerals = TRUE;
+			// Allow General Leang (Boss) in offline Skirmish only; keep locked everywhere else.
+			const Bool allowBossInSkirmish = (TheGameInfo != NULL && TheGameInfo == TheSkirmishGameInfo && fac->getSide().compareNoCase("Boss") == 0);
+			Bool disallowLockedGenerals = !allowBossInSkirmish;
 			const GeneralPersona *general = TheChallengeGenerals->getGeneralByTemplateName(fac->getName());
 			Bool startsLocked = general ? !general->isStartingEnabled() : FALSE;
 			if (disallowLockedGenerals && startsLocked)
@@ -578,26 +582,6 @@ void CustomMatchPreferences::setUsesSystemMapDir(Bool val)
 	AsciiString s;
 	s.format("%d", val);
 	(*this)["UseSystemMapDir"] = s;
-}
-
-Bool CustomMatchPreferences::usesLongGameList(void)
-{
-	return TRUE;
-	CustomMatchPreferences::const_iterator it = find("UseLongGameList");
-	if (it == end())
-		return FALSE;
-
-	if (strcasecmp(it->second.str(), "1") == 0) {
-		return TRUE;
-	}
-	return FALSE;
-}
-
-void CustomMatchPreferences::setUsesLongGameList(Bool val)
-{
-	AsciiString s;
-	s.format("%d", val);
-	(*this)["UseLongGameList"] = s;
 }
 
 Bool CustomMatchPreferences::allowsObservers(void)

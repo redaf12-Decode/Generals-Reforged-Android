@@ -289,6 +289,15 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         append(text, "    vec4 PointSize;\n");
         append(text, "};\n\n");
 
+        // A D3D9 render-target texture has v=0 at its top row.  GL stores a framebuffer's row 0 at
+        // the bottom, so a texture the framebuffer wrote samples upside down unless V is flipped.
+        // One lane per stage: the device sets it to 1 for a stage whose texture was written by a
+        // framebuffer.  It is a uniform rather than program text because the same stage description
+        // serves both an ordinary texture and a render target.  The vertex half carries it because
+        // every render-target consumer in the engine (the bloom, the view filters and the smudge)
+        // draws its quad with the fixed-function vertex pipeline.
+        append(text, "uniform vec4 GlesStageVFlip;\n\n");
+
         // Inputs.
         append(text, "layout(location = 0) in %s aPosition;\n", pretransformed ? "vec4" : "vec3");
         if (has_normal && !pretransformed) append(text, "layout(location = 1) in vec3 aNormal;\n");
@@ -383,14 +392,10 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         if (lighting) {
                 append(text, "    vec3 normal = vec3(0.0, 0.0, 1.0);\n");
                 if (has_normal) {
-                        if (description.NormalizeNormals) {
-                                append(text, "    normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);\n");
-                        } else {
-                                // D3D9 leaves the inverse-transpose normal at its transformed length
-                                // unless D3DRS_NORMALIZENORMALS is on; normalizing here would brighten
-                                // or dim a scaled mesh away from what the original renderer computed.
-                                append(text, "    normal = mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz;\n");
-                        }
+                        // The shared Vulkan/D3D11 reference (ffvertex.cpp) always normalizes the
+                        // camera-space normal before lighting.  Leaving the transformed length here
+                        // made a scaled mesh brighter or darker than the same mesh on Vulkan.
+                        append(text, "    normal = normalize(mul_rows(NormalTransform, vec4(aNormal, 0.0)).xyz);\n");
                 }
                 append(text, "    vec3 eye = %s;\n", description.LocalViewer ? "normalize(-viewPosition.xyz)" : "vec3(0.0, 0.0, -1.0)");
                 append(text, "    vec3 ambientAccum = vec3(0.0);\n");
@@ -506,18 +511,17 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                 case GlesTexCoord::CAMERA_POSITION:
                 case GlesTexCoord::CAMERA_NORMAL:
                 case GlesTexCoord::CAMERA_REFLECTION: {
-                        // D3D9 pads a generated coordinate to its COUNT the same way it pads a
-                        // passthrough set: COUNT1 -> (x,1,0,0), COUNT2 -> (x,y,1,0), COUNT3 ->
-                        // (x,y,z,1).  Feeding (x,y,z,1) unconditionally multiplied a COUNT2
-                        // stage's texture-matrix translation by z instead of applying it.
-                        const unsigned used = GlesTexCoord::Used(count, 3);
+                        // A generated coordinate is (x, y, z, 1) whatever the COUNT, exactly as the
+                        // shared Vulkan reference (ffvertex.cpp) writes it.  D3D9's texture matrix
+                        // puts its translation in row 4, so the shroud's COUNT2 stage needs w = 1;
+                        // padding it to (x, y, 1, 0) dropped the translation and sampled the wrong
+                        // shroud texels, which left unexplored ground visible.
                         const char *expr = mode == GlesTexCoord::CAMERA_POSITION ? "viewPosition.xyz"
                                 : mode == GlesTexCoord::CAMERA_NORMAL ? "texCoordNormal"
                                 : description.LocalViewer ? "reflect(normalize(viewPosition.xyz), texCoordNormal)"
                                 : "reflect(vec3(0.0, 0.0, 1.0), texCoordNormal)";
                         append(text, "    vec3 cameraCoord%u = %s;\n", stage, expr);
-                        append(text, "    vec4 generated%u = vec4(cameraCoord%u%s%s);\n", stage, stage,
-                                GlesTexCoord::Swizzle(used, 3), GlesTexCoord::Tail(used));
+                        append(text, "    vec4 generated%u = vec4(cameraCoord%u, 1.0);\n", stage, stage);
                         break;
                 }
                 case GlesTexCoord::UNSUPPORTED:
@@ -543,7 +547,8 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
                                 append(text, "    generated%u.xy /= max(generated%u.z, 0.0001);\n", stage, stage);
                         }
                 }
-                append(text, "    vTexCoord%u = generated%u.xy;\n", stage, stage);
+                append(text, "    vTexCoord%u = vec2(generated%u.x, mix(generated%u.y, 1.0 - generated%u.y, "
+                        "GlesStageVFlip[%u]));\n", stage, stage, stage, stage, stage);
         }
 
         // Fog.  D3DRS_RANGEFOGENABLE switches the vertex-fog distance from camera-space z to the
@@ -551,7 +556,10 @@ bool Gles_Fixed_Function_Vertex_GLSL(const VertexPipelineDescription &descriptio
         // A pretransformed vertex has no camera-space position, so the reference program leaves it
         // unfogged.
         if (description.FogEnabled && !pretransformed) {
-                const char *fogDepth = description.RangeFog ? "length(viewPosition.xyz)" : "-viewPosition.z";
+                // D3D9's camera-space z is positive in front of the eye, which is the sign the
+                // shared Vulkan/D3D11 reference (ffvertex.cpp) uses.  Negating it here made a
+                // linear or exponential fog factor greater than one, so the fog never appeared.
+                const char *fogDepth = description.RangeFog ? "length(viewPosition.xyz)" : "viewPosition.z";
                 append(text, "    float fogDepth = %s;\n", fogDepth);
                 append(text, "    vFog = %s;\n", fog_expression(description.FogVertexMode));
         } else {

@@ -68,6 +68,7 @@ public:
 	virtual void newMap( TerrainLogic *terrain );				///< reset radar for new map
 
 	void draw( Int pixelX, Int pixelY, Int width, Int height );		///< draw the radar
+	virtual void drawFogged( Int pixelX, Int pixelY, Int width, Int height );
 	virtual Bool drawTerrain( Int x0, Int y0, Int x1, Int y1, Bool turned );
 
 	virtual void clearShroud();
@@ -85,7 +86,7 @@ protected:
 	void initializeTextureFormats( void );				///< find format to use for the radar texture
 	void deleteResources( void );									///< delete resources used
 	void drawEvents( Int pixelX, Int pixelY, Int width, Int height);		///< draw all of the radar events
-	void drawRadarContacts( Int pixelX, Int pixelY, Int width, Int height );	///< the Turkiye radar's fogged contacts, this sweep and the last
+	void drawSignals( Int pixelX, Int pixelY, Int width, Int height );	///< the allies' signals, a picture each
 	void drawHeroIcon( Int pixelX, Int pixelY, Int width, Int height, const Coord3D *pos );	//< draw a hero icon
 	void drawReinforcementLines( Int pixelX, Int pixelY, Int width, Int height );	///< a line from each unit walking to its squad to where it walks
 	void drawOrderLines( Int pixelX, Int pixelY, Int width, Int height );	///< the selection's rally points and queued orders
@@ -93,6 +94,9 @@ protected:
 	void collectOrderLines( void );								///< copy the selection's rally points and orders into m_cachedOrderLines
 	void collectLandmarks( void );								///< copy the scouted supply sources and tech buildings into m_cachedLandmarks
 	void uploadShroud( void );										///< the cache's changed cells into the shroud texture, smoothed
+	/// the part of the map `view` shows, in the window's rectangle at the map's shape, which comes back in ul and lr
+	void drawGround( const RadarZoomView &view, Int pixelX, Int pixelY, Int width, Int height, ICoord2D *ul, ICoord2D *lr );
+	void drawShroud( const RadarZoomView &view, const ICoord2D &ul, const ICoord2D &lr );	///< the fog over that ground
 	void drawViewBox( Int pixelX, Int pixelY, Int width, Int height );  ///< draw view box
 	void drawAllyViews( Int pixelX, Int pixelY, Int width, Int height );	///< each ally's camera box and cursor, in their colour (AllyViews.h)
 	void drawBoxLines( const ICoord2D *corners, const IRegion2D *picture );	///< a view box's lines through its four corners in pixels
@@ -119,6 +123,7 @@ protected:
 	// a unit's dot) and the colour with the stealth blink already in its alpha.
 	struct Blip { Real x; Real y; Real halfLength; Real halfWidth; Real angle; Color color; };
 	std::vector<Blip> m_blips;
+	UnsignedInt m_blipFrame = 0;									///< the logic frame m_blips was collected on
 	Bool m_overlayDrawn;													///< draw showed the blips since update last collected them
 	Bool m_eventsDrawn;														///< draw showed the events since update last played their sounds
 

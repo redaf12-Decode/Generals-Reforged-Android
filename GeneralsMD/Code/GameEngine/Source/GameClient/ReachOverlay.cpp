@@ -194,11 +194,11 @@ static Bool liveShooter( const Object *obj, ReachShooter &s )
 	// unpowered, hacked, EMP'd: it fires at nothing, so it shows nothing
 	if( obj->isDisabled() || !obj->isAbleToAttack() )
 		return refuse( "disabled or unable to attack" );
-	// a jammed defence's sight shrinks on a clock the drawing does not follow.  A Stinger Site's
-	// shots come from soldiers who walk about it, and it has no gun of its own to show; a Fire Base
-	// carries the same SPAWNS_ARE_THE_WEAPONS kind and its own howitzer, which is what is shown
-	if( obj->getContainedBy() != NULL || obj->isSightJammed() )
-		return refuse( "contained or jammed" );
+	// a Stinger Site's shots come from soldiers who walk about it, and it has no gun of its own to
+	// show; a Fire Base carries the same SPAWNS_ARE_THE_WEAPONS kind and its own howitzer, which is
+	// what is shown
+	if( obj->getContainedBy() != NULL )
+		return refuse( "contained" );
 
 	const AIUpdateInterface *ai = obj->getAI();
 	if( ai == NULL || !ai->canAutoAcquire() )
@@ -243,8 +243,6 @@ static Bool liveShooter( const Object *obj, ReachShooter &s )
 	s.radius = obj->getGeometryInfo().getBoundingCircleRadius();
 	s.eyeZ = s.center.z + obj->getGeometryInfo().getMaxHeightAbovePosition();
 	s.acquireRange = TheAI->getAdjustedVisionRangeForObject( obj, AI_VISIONFACTOR_OWNERTYPE | AI_VISIONFACTOR_MOOD );
-	if( s.tmpl->acquiresBeyondVision() )
-		s.acquireRange = max( s.acquireRange, obj->getLargestWeaponRange() );
 	s.lineOfSight = TheAI->getAiData()->m_attackUsesLineOfSight && obj->isKindOf( KINDOF_ATTACK_NEEDS_LINE_OF_SIGHT );
 	s.owner = obj->getControllingPlayer();
 	s.playerIndex = s.owner ? s.owner->getPlayerIndex() : 0;
@@ -264,14 +262,12 @@ static Bool ghostShooter( const ThingTemplate *tmpl, Real x, Real y, const Playe
 		return FALSE;
 
 	s.guns.clear();
-	Real longest = 0.0f;
 	const WeaponBonus bonusless;
 	for( Int slot = PRIMARY_WEAPON; slot < WEAPONSLOT_COUNT; ++slot )
 	{
 		const WeaponTemplate *wt = set->getNth( (WeaponSlotType)slot );
 		if( wt == NULL )
 			continue;
-		longest = max( longest, wt->getAttackRange( bonusless ) );
 		if( !picksGround( set->getNthCommandSourceMask( (WeaponSlotType)slot ), wt->getAntiMask() ) )
 			continue;
 		if( wt->isContactWeapon() )
@@ -290,8 +286,6 @@ static Bool ghostShooter( const ThingTemplate *tmpl, Real x, Real y, const Playe
 	s.radius = tmpl->getTemplateGeometryInfo().getBoundingCircleRadius();
 	s.eyeZ = s.center.z + tmpl->getTemplateGeometryInfo().getMaxHeightAbovePosition();
 	s.acquireRange = tmpl->friend_calcVisionRange() * TheAI->getAiData()->m_guardOuterModifierHuman;
-	if( tmpl->acquiresBeyondVision() )
-		s.acquireRange = max( s.acquireRange, longest );
 	s.lineOfSight = TheAI->getAiData()->m_attackUsesLineOfSight && tmpl->isKindOf( KINDOF_ATTACK_NEEDS_LINE_OF_SIGHT );
 	s.owner = owner;
 	s.playerIndex = owner->getPlayerIndex();
@@ -754,6 +748,8 @@ static ReachEntry theGhost;
 static const ThingTemplate *theGhostTemplate = NULL;
 static Coord3D theGhostAt;
 static Bool theGhostShown = FALSE;
+static ReachEntry theGhostTrace;						///< the cursor's next grid, worked out a slice a frame, never drawn
+static ReachShooter theGhostTraceShooter;		///< the spot and building that grid is for
 static std::vector< const ReachOverlayField * > theShown;
 
 static UnsignedInt mix( UnsignedInt hash, UnsignedInt value )
@@ -766,6 +762,18 @@ static UnsignedInt mixReal( UnsignedInt hash, Real value )
 	UnsignedInt bits;
 	memcpy( &bits, &value, sizeof( bits ) );
 	return mix( hash, bits );
+}
+
+/// a walk of every object on the map, so only for a frame that shows a standing defence's reach
+static void markStructures( void )
+{
+	for( const Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
+	{
+		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead() )
+			continue;
+		StructureMark mark = { obj->getID(), obj->getPosition()->x, obj->getPosition()->y };
+		theStructures.push_back( mark );
+	}
 }
 
 /// what the grid depends on: the defence and its guns, and every structure standing near it
@@ -819,6 +827,7 @@ static void clearAll( void )
 	theGhostShown = FALSE;
 	theGhostTemplate = NULL;
 	theGhost.built = FALSE;
+	theGhostTrace.tracing = FALSE;
 }
 
 void ReachOverlay_update( void )
@@ -839,13 +848,6 @@ void ReachOverlay_update( void )
 	const UnsignedInt now = TheGameClient ? TheGameClient->getFrame() : 0;
 
 	theStructures.clear();
-	for( Object *obj = TheGameLogic->getFirstObject(); obj; obj = obj->getNextObject() )
-	{
-		if( !obj->isKindOf( KINDOF_STRUCTURE ) || obj->isEffectivelyDead() )
-			continue;
-		StructureMark mark = { obj->getID(), obj->getPosition()->x, obj->getPosition()->y };
-		theStructures.push_back( mark );
-	}
 
 	// which defences are wanted: the selected ones, or while a building is on the cursor none but
 	// that one; every defence at once buries the ground in colour
@@ -872,23 +874,40 @@ void ReachOverlay_update( void )
 	if( pending != NULL && icon != NULL
 			&& ghostShooter( pending, icon->getPosition()->x, icon->getPosition()->y, ThePlayerList->getLocalPlayer(), ghost ) )
 	{
+		// The new spot's grid is worked out beside the shown one inside the frame budget, as a selected
+		// defence's is, and they swap once it is whole.  Worked out in one go it cost 2 to 3 ms here
+		// every time the ghost moved half a step.
+		const Real moveStep = 0.5f * GHOST_STEP;
 		const Bool moved = pending != theGhostTemplate || !theGhost.built
-			|| sqr( ghost.center.x - theGhostAt.x ) + sqr( ghost.center.y - theGhostAt.y ) > sqr( 0.5f * GHOST_STEP );
-		if( moved )
+			|| sqr( ghost.center.x - theGhostAt.x ) + sqr( ghost.center.y - theGhostAt.y ) > sqr( moveStep );
+		if( moved && ( !theGhostTrace.tracing || theGhostTraceShooter.tmpl != pending ) )
 		{
-			theGhostTemplate = pending;
-			theGhostAt = ghost.center;
-			traceGeometry( theGhost, ghost, GHOST_STEP );
+			theGhostTraceShooter = ghost;
+			beginTrace( theGhostTrace, ghost, GHOST_STEP );
+		}
+		if( theGhostTrace.tracing )
+		{
 			builtOne = TRUE;
+			if( traceRows( theGhostTrace, theGhostTraceShooter, &start, BUILD_BUDGET_MS ) )
+			{
+				finishTrace( theGhostTrace, theGhostTraceShooter );
+				std::swap( theGhost, theGhostTrace );
+				theGhostTemplate = theGhostTraceShooter.tmpl;
+				theGhostAt = theGhostTraceShooter.center;
+				theGhost.fogFrame = 0;
+			}
 		}
-		if( moved || now - theGhost.fogFrame >= FOG_REFRESH_FRAMES )
+		if( theGhost.built && theGhostTemplate == pending )
 		{
-			shadeField( theGhost );
-			theGhost.fogFrame = now;
+			if( now - theGhost.fogFrame >= FOG_REFRESH_FRAMES )
+			{
+				shadeField( theGhost );
+				theGhost.fogFrame = now;
+			}
+			theGhost.field.opacity = 1.0f;
+			theShown.push_back( &theGhost.field );
+			theGhostShown = TRUE;
 		}
-		theGhost.field.opacity = 1.0f;
-		theShown.push_back( &theGhost.field );
-		theGhostShown = TRUE;
 	}
 
 	for( size_t k = 0; k < wanted.size(); ++k )
@@ -896,6 +915,8 @@ void ReachOverlay_update( void )
 		ReachShooter s;
 		if( !liveShooter( wanted[ k ], s ) )
 			continue;
+		if( theStructures.empty() )
+			markStructures();		// the defence itself is one, so once a frame
 
 		ReachEntry &entry = theEntries[ s.obj->getID() ];
 		entry.lastWanted = now;
@@ -975,7 +996,7 @@ static Bool logicHits( Object *defence, Object *probe )
 		return FALSE;
 
 	const Player *owner = defence->getControllingPlayer();
-	if( owner && ( owner->getPlayerType() == PLAYER_HUMAN || owner->isForkMapComputer() || defence->getTemplate()->acquiresBeyondVision() ) )
+	if( owner && ( owner->getPlayerType() == PLAYER_HUMAN || owner->isForkMapComputer() ) )
 	{
 		const ObjectShroudStatus status = probe->getShroudedStatus( owner->getPlayerIndex() );
 		if( status != OBJECTSHROUD_CLEAR && status != OBJECTSHROUD_PARTIAL_CLEAR )

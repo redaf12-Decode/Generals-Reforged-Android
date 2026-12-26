@@ -609,14 +609,32 @@ PushButtonData * getNewPushButtonData( void )
 	p->userData = NULL;
 	p->drawBorder = FALSE;
 	p->drawClock = NO_CLOCK;
+	p->clockSeconds = -1;
 	p->drawCount = 0;
+	p->drawCountAsRun = FALSE;
 	p->drawRepeat = FALSE;
 	p->overlayImage = NULL;
 	return p;
 }
 
+// GadgetButtonSetCaption =====================================================
+/** Words that stand in for the picture of a button that has none, empty for a plain blank */
+//=============================================================================
+void GadgetButtonSetCaption( GameWindow *g, const UnicodeString &caption )
+{
+	if( g == NULL )
+		return;
+
+	PushButtonData *pData = (PushButtonData *)g->winGetUserData();
+	if( !pData )
+		pData = getNewPushButtonData();
+	pData->caption = caption;
+	g->winSetUserData( pData );
+}
+
 // GadgetButtonSetCount =======================================================
-/** Set the number badge drawn in the button's bottom right corner, 0 for none */
+/** Set the number badge drawn in the button's bottom right corner, 0 for none; -N draws "+N", the
+	* entries a cell stands for beyond the one it shows */
 //=============================================================================
 void GadgetButtonSetCount( GameWindow *g, Int count )
 {
@@ -629,7 +647,20 @@ void GadgetButtonSetCount( GameWindow *g, Int count )
 		pData = getNewPushButtonData();
 	}
 	pData->drawCount = count;
+	pData->drawCountAsRun = FALSE;
 	g->winSetUserData(pData);
+}
+
+// GadgetButtonSetRunCount ====================================================
+/** The badge for a build queue cell that stands for a run of one unit: "x4" for four in a row,
+	* none for one */
+//=============================================================================
+void GadgetButtonSetRunCount( GameWindow *g, Int count )
+{
+	GadgetButtonSetCount( g, count > 1 ? count : 0 );
+	PushButtonData *pData = g ? (PushButtonData *)g->winGetUserData() : NULL;
+	if( pData )
+		pData->drawCountAsRun = TRUE;
 }
 
 // GadgetButtonSetRepeat ======================================================
@@ -673,7 +704,7 @@ void GadgetButtonSetBorder( GameWindow *g, Color color, Bool drawBorder = TRUE )
 	* the renderer runs free, so every frame in between drew a cameo with no radial fill on it
 	* and the production progress flickered. */
 //=============================================================================
-void GadgetButtonDrawClock( GameWindow *g, Int percent, Color color )
+void GadgetButtonDrawClock( GameWindow *g, Int percent, Color color, Int seconds )
 {
 
 	if( g == NULL )
@@ -687,6 +718,7 @@ void GadgetButtonDrawClock( GameWindow *g, Int percent, Color color )
 	pData->drawClock = NORMAL_CLOCK;
 	pData->percentClock = percent;
 	pData->colorClock = color;
+	pData->clockSeconds = seconds;
 	g->winSetUserData(pData);
 
 }
@@ -694,7 +726,7 @@ void GadgetButtonDrawClock( GameWindow *g, Int percent, Color color )
 // GadgetButtonDrawInverseClock ======================================================
 /** Set to draw an inversed rectClock on the button */
 //=============================================================================
-void GadgetButtonDrawInverseClock( GameWindow *g, Int percent, Color color )
+void GadgetButtonDrawInverseClock( GameWindow *g, Int percent, Color color, Int seconds )
 {
 
 	if( g == NULL )
@@ -708,6 +740,7 @@ void GadgetButtonDrawInverseClock( GameWindow *g, Int percent, Color color )
 	pData->drawClock = INVERSE_CLOCK;
 	pData->percentClock = percent;
 	pData->colorClock = color;
+	pData->clockSeconds = seconds;
 	g->winSetUserData(pData);
 
 }
@@ -727,6 +760,7 @@ void GadgetButtonClearClock( GameWindow *g )
 		return;
 
 	pData->drawClock = NO_CLOCK;
+	pData->clockSeconds = -1;
 
 }
 

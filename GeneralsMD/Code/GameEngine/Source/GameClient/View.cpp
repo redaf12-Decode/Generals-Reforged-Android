@@ -35,6 +35,8 @@
 #include "GameClient/View.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/GameClient.h"
+#include "GameClient/CinemaDirector.h"
+#include "GameClient/InGameUI.h"
 
 UnsignedInt View::m_idNext = 1;
 
@@ -91,7 +93,8 @@ View::View( void )
 	m_snapImmediate = FALSE;
 	m_terrainHeightUnderCamera = 0.0f;
 	m_zoom = 0.0f;
-	//
+	m_zoomOutPercent = 0.0f;
+	m_zoomInPercent = 0.0f;
 	m_pos.x = 0;
 	m_pos.y = 0;
 	m_width = 0;
@@ -118,13 +121,6 @@ View::~View()
 {
 }
 
-// The wheel may bring the camera this much of GameData.ini's MinCameraHeight down to the ground:
-// 120 becomes 150 (it was 0.75, a floor of 90, until the owner's 2026-11-22 look at six stills).
-// A view setting, so it lives here and not in GameData.ini, which every machine in a network game
-// has to agree on byte for byte.  Above 1 it stops the wheel before EA's own floor; it never lets
-// the camera out past the ceiling, and setDefaultView keeps a map's ceiling at least this high.
-#define CLOSEST_ZOOM_FACTOR (1.25f)
-
 void View::init( void )
 {
 	m_width = DEFAULT_VIEW_WIDTH;
@@ -139,9 +135,21 @@ void View::init( void )
 	m_zoomLimited = TRUE;
 	
 	m_zoom = 1.0f;
+	// The launcher's camera caps: percentages of the wheel's own reach, 0 for the game's.  Read here
+	// because the view lives as long as the match and the switches only arrive once, before it exists.
+	m_zoomOutPercent = TheGlobalData->m_cameraZoomOutPercent;
+	m_zoomInPercent = TheGlobalData->m_cameraZoomInPercent;
 	m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight;
 	// the same in both interfaces, and so is the step (ZOOM_STEP_HEIGHT)
-	m_minHeightAboveGround = TheGlobalData->m_minCameraHeight * CLOSEST_ZOOM_FACTOR;
+	m_minHeightAboveGround = View_zoomInLimitFor( TheGlobalData->m_minCameraHeight, m_zoomInPercent );
+	// A "cannot get closer" cap may not leave the closest height at or above the height a map opens at:
+	// the wheel would be stuck outside the framing, with no way back in.  Only a hand-typed
+	// -cameraZoomIn can ask for that (the launcher's row stops at 50%), so it falls back to the game's
+	// own floor instead of being trusted.
+	if( m_minHeightAboveGround >= m_maxHeightAboveGround )
+		m_minHeightAboveGround = View_zoomInLimitFor( TheGlobalData->m_minCameraHeight, 0.0f );
+	DEBUG_LOG(( "CAMERA LIMITS closest %.1f (zoom-in %.0f%%) furthest %.1f before the map's own height (zoom-out %.0f%%)\n",
+							getMinHeightAboveGround(), m_zoomInPercent, getZoomOutLimit(), m_zoomOutPercent ));
 	m_okToAdjustHeight = FALSE;
 
 	m_defaultAngle = 0.0f;
@@ -167,8 +175,8 @@ View *View::prependViewToList( View *list )
 // zoom key does; a caller driving this from a render frame passes the fraction of a logic
 // frame that has actually gone by, so the zoom rate stops depending on the frame rate.
 //
-// EA's step was 10 world units.  The reachable band is 150 (MinCameraHeight * CLOSEST_ZOOM_FACTOR)
-// to about 900 (MaxCameraHeight * ZOOM_OUT_LIMIT_FACTOR), so crossing it would take about 75
+// EA's step was 10 world units.  The reachable band is 150 (MinCameraHeight * VIEW_CLOSEST_ZOOM_FACTOR)
+// to about 900 (the map's height * VIEW_ZOOM_OUT_LIMIT_FACTOR), so crossing it would take about 75
 // notches - a whole wheel's travel to go from the ground to the whole map.  60 puts it at about 12,
 // in both interfaces: Classic kept EA's 10 and its owner found it slow.
 #define ZOOM_STEP_HEIGHT (60.0f)
@@ -192,6 +200,13 @@ void View::setZoomToStart( Bool shellMap )
 	else
 		setZoomToHeight( START_CAMERA_HEIGHT );
 	DEBUG_LOG(( "CAMERA START height %.1f\n", getHeightAboveGround() ));
+}
+
+Bool View::isCameraInputLocked( void ) const
+{
+        if( TheInGameUI != NULL && !TheInGameUI->getInputEnabled() )
+                return TRUE;
+        return CinemaDirector_hidesHud();
 }
 
 void View::zoomIn( Real steps )
@@ -245,16 +260,6 @@ Real View_stepAngleByEighths( Real angle, Int steps )
 {
 	const Real step = PI / 4.0f;
 	return View_snapAngleToEighth( angle ) + steps * step;
-}
-
-/**
- * Smooth turning is the default and Ctrl held snaps the turn to the eighths (GitHub #292).  The
- * SnapCameraRotateTo45 box keeps its meaning, the eighths by default, and Shift still flips the box
- * for one turn (#95).  Ctrl wins over both: with Ctrl down the turn always steps.
- */
-Bool View_cameraTurnSnaps( Bool snapOption, Bool shift, Bool ctrl )
-{
-	return ctrl || snapOption != shift;
 }
 
 /**

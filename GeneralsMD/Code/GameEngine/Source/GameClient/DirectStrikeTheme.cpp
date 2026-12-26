@@ -36,6 +36,7 @@
 #include "GameClient/Image.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/UIStyle.h"
+#include "Lib/ArabicText.h"
 
 #include <vector>
 
@@ -112,7 +113,6 @@ namespace
 		"ObsBoardTL", "ObsBoardT", "ObsBoardTR", "ObsBoardL", "ObsBoardC", "ObsBoardR", "ObsBoardBL", "ObsBoardB", "ObsBoardBR",
 		"ObsCardTL", "ObsCardT", "ObsCardTR", "ObsCardL", "ObsCardC", "ObsCardR", "ObsCardBL", "ObsCardB", "ObsCardBR",
 		"ObsHeat",
-		"ObsBadgeTurkiye",
 		"ObsIconPower",
 		"ObsIconCrown",
 		"ObsIconStar",
@@ -144,7 +144,7 @@ namespace
 	};
 	static_assert( sizeof( PIECE_NAMES ) / sizeof( PIECE_NAMES[ 0 ] ) == PIECE_COUNT + 1, "PIECE_NAMES has one name a Piece" );
 
-	/// the sets' prefixes, the sidebar's, then the common frame's: Turkiye and a watcher wear America's
+	/// the sets' prefixes, the sidebar's, then the common frame's: a watcher wears America's
 	const char *const PREFIXES[ SIDE_COUNT + 1 ] = { "AmericaPro", "ChinaPro", "GLAPro", "CommonPro" };
 
 	/// a centre slice wider than this is a textured tile that repeats; the plain ones are 8 wide and stretch
@@ -386,6 +386,9 @@ Int textWidth( const UnicodeString &text, GameFont *font )
 
 Int drawSpaced( const UnicodeString &text, GameFont *font, Int x, Int y, Int h, Real spacing, Color color, Int align, Bool shadow )
 {
+	// Arabic letters join, so they are never spaced apart
+	if( ArabicText::needsPreparing( text.str() ) )
+		return drawText( text, font, x, y, h, color, align, shadow );
 	const Int length = text.getLength();
 	const Int gap = REAL_TO_INT( spacing * s_scale + 0.5f );
 	Int widths[ 64 ];

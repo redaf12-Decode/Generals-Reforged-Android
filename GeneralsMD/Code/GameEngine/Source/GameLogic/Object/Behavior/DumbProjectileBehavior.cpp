@@ -79,51 +79,13 @@ DumbProjectileBehaviorModuleData::DumbProjectileBehaviorModuleData() :
 	m_tumbleRandomly(FALSE),
 	m_firstHeight(0.0f),
 	m_secondHeight(0.0f),
-	m_heightScaleDistance(0.0f),
-	m_heightScaleMinimum(0.0f),
 	m_firstPercentIndent(0.0f),
 	m_secondPercentIndent(0.0f),
 	m_straightWhenClear(FALSE),
 	m_garrisonHitKillCount(0),
 	m_garrisonHitKillFX(NULL),
-	m_flightPathAdjustDistPerFrame(VelocityPerFrame::fromRaw(0.0f)),
-	m_startHeightAboveTarget(0.0f),
-	m_startDistanceBack(0.0f),
-	m_hoverHeight(0.0f),
-	m_hoverTime(DurationFrames::fromRaw(0)),
-	m_hoverStagger(DurationFrames::fromRaw(0)),
-	m_hoverSpacing(0.0f),
-	m_hoverPlaceInterval(DurationFrames::fromRaw(0)),
-	m_hoverGrowFrom(0.0f)
+	m_flightPathAdjustDistPerFrame(VelocityPerFrame::fromRaw(0.0f))
 {
-}
-
-//-----------------------------------------------------------------------------
-// HoverSpot = X:<facing> Y:<left> Z:<over the ground>, one line a shot of the clip
-static void parseHoverSpot( INI *ini, void * /*instance*/, void *store, const void * /*userData*/ )
-{
-	Coord3D spot;
-	INI::parseCoord3D( ini, NULL, &spot, NULL );
-	((std::vector<Coord3D> *)store)->push_back( spot );
-}
-
-//-----------------------------------------------------------------------------
-// HoverGrowFrom's size, written to the picture only, as the drawable's instance matrix. Not its
-// instance scale: a render object made while that is off one is a scaled copy of the model, which
-// the draw then scaled again, and the Kargu came out a fifth of its size and pale.
-static void setHoverDrawScale( Object *obj, Real scale )
-{
-	Drawable *draw = obj->getDrawable();
-	if( draw == NULL )
-		return;
-	if( scale == 1.0f )
-	{
-		draw->setInstanceMatrix( NULL );
-		return;
-	}
-	Matrix3D instance( true );
-	instance.Scale( scale );
-	draw->setInstanceMatrix( &instance );
 }
 
 //-----------------------------------------------------------------------------
@@ -140,8 +102,6 @@ void DumbProjectileBehaviorModuleData::buildFieldParse(MultiIniFieldParse& p)
 
 		{ "FirstHeight",					INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_firstHeight ) },
 		{ "SecondHeight",					INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_secondHeight ) },
-		{ "HeightScaleDistance",	INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_heightScaleDistance ) },
-		{ "HeightScaleMinimum",		INI::parsePercentToReal,	NULL, offsetof( DumbProjectileBehaviorModuleData, m_heightScaleMinimum ) },
 		{ "FirstPercentIndent",		INI::parsePercentToReal,	NULL, offsetof( DumbProjectileBehaviorModuleData, m_firstPercentIndent ) },
 		{ "SecondPercentIndent",	INI::parsePercentToReal,	NULL, offsetof( DumbProjectileBehaviorModuleData, m_secondPercentIndent ) },
 		{ "StraightWhenClear",		INI::parseBool,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_straightWhenClear ) },
@@ -152,18 +112,6 @@ void DumbProjectileBehaviorModuleData::buildFieldParse(MultiIniFieldParse& p)
 		{ "GarrisonHitKillFX", INI::parseFXList, NULL, offsetof( DumbProjectileBehaviorModuleData, m_garrisonHitKillFX ) },
 
 		{ "FlightPathAdjustDistPerSecond", SPEED_FIELD( DumbProjectileBehaviorModuleData, m_flightPathAdjustDistPerFrame ) },
-
-		{ "StartHeightAboveTarget",	INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_startHeightAboveTarget ) },
-		{ "StartDistanceBack",			INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_startDistanceBack ) },
-		{ "HoverHeight",						INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_hoverHeight ) },
-		{ "HoverTime",							SPEED_FIELD( DumbProjectileBehaviorModuleData, m_hoverTime ) },
-		{ "HoverStagger",						SPEED_FIELD( DumbProjectileBehaviorModuleData, m_hoverStagger ) },
-		{ "HoverSpacing",						INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_hoverSpacing ) },
-		{ "HoverPlaceInterval",			SPEED_FIELD( DumbProjectileBehaviorModuleData, m_hoverPlaceInterval ) },
-		{ "HoverSpot",							parseHoverSpot,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_hoverSpots ) },
-		{ "HoverAirSpot",						parseHoverSpot,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_hoverAirSpots ) },
-		{ "HoverGrowFrom",					INI::parseReal,						NULL, offsetof( DumbProjectileBehaviorModuleData, m_hoverGrowFrom ) },
-
 
 		{ 0, 0, 0, 0 }
 	};
@@ -191,10 +139,6 @@ DumbProjectileBehavior::DumbProjectileBehavior( Thing *thing, const ModuleData* 
 	m_aimOffset.zero();
 	m_currentFlightPathStep = 0;
 	m_extraBonusFlags = 0;
-	m_hoverBase.zero();
-	m_hoverTop.zero();
-	m_hoverStartFrame = 0;
-	m_hoverEndFrame = 0;
 
   m_hasDetonated = FALSE;
 }
@@ -420,78 +364,6 @@ void DumbProjectileBehavior::projectileLaunchAtObjectOrPosition(
 
 	Weapon::positionProjectileForLaunch(projectile, launcher, wslot, specificBarrelToUse);
 
-	// HoverTime: the clip's shots stand on the ground beside the launcher, rise together and hold, and
-	// each leaves for its target HoverStagger after the one before (the Maroon Beret's Kargu). Which
-	// shot of the clip this is comes from the ammo still in it, counted down after the shot leaves
-	// (Weapon::privateFireWeapon). With a HoverSpot for the shot it is set down there, in the
-	// launcher's frame and facing as it faces, where the hands of his animation leave it (the Maroon
-	// Beret's place cycle, one shot a touch-down); HoverPlaceInterval, the weapon's DelayBetweenShots,
-	// keeps each on the ground until the last is down and all of them rise. Without spots they stand
-	// side by side, HoverSpacing apart, on the launcher's left.
-	m_hoverEndFrame = 0;
-	if( d->m_hoverTime > 0 && launcher && victimPos )
-	{
-		const Weapon *weapon = launcher->getWeaponInWeaponSlot( wslot );
-		Int clip = detWeap ? detWeap->getClipSize() : 0;
-		Int shot = ( weapon && clip > 0 ) ? clip - (Int)weapon->getRemainingAmmo() : 0;
-		if( shot < 0 || shot >= clip )
-			shot = 0;
-
-		Coord3D offset;
-		Real overGround = 0.0f;
-		Vector3 facing = launcher->getTransformMatrix()->Get_X_Vector();
-		Real facingLength = sqrtf( sqr( facing.X ) + sqr( facing.Y ) );
-		Coord3D forward;
-		forward.set( 1.0f, 0.0f, 0.0f );
-		if( facingLength > 0.0f )
-			forward.set( facing.X / facingLength, facing.Y / facingLength, 0.0f );
-		if( shot < (Int)d->m_hoverSpots.size() )
-		{
-			const Coord3D &spot = d->m_hoverSpots[ shot ];
-			offset.set( spot.x * forward.x - spot.y * forward.y, spot.x * forward.y + spot.y * forward.x, 0.0f );
-			overGround = spot.z;
-		}
-		else
-		{
-			// the launcher's own spot left clear, on the left of the line to the target
-			Coord3D across;
-			across.set( -( victimPos->y - launcher->getPosition()->y ), victimPos->x - launcher->getPosition()->x, 0.0f );
-			Real acrossLength = sqrtf( sqr( across.x ) + sqr( across.y ) );
-			if( acrossLength > 0.0f )
-				across.scale( 1.0f / acrossLength );
-			offset.set( across.x, across.y, 0.0f );
-			offset.scale( ( shot + 1 ) * d->m_hoverSpacing );
-		}
-		UnsignedInt groundFrames = ( max( clip, 1 ) - 1 - shot ) * (UnsignedInt)d->m_hoverPlaceInterval;
-
-		m_hoverBase = *launcher->getPosition();
-		m_hoverBase.x += offset.x;
-		m_hoverBase.y += offset.y;
-		m_hoverBase.z = TheTerrainLogic->getGroundHeight( m_hoverBase.x, m_hoverBase.y ) + overGround;
-		// where it rises to: HoverHeight straight up, or its HoverAirSpot, in the launcher's frame and
-		// over the ground it stood on, so a clip set down close round him spreads out on the way up
-		// (the Maroon Beret's Kargu grow to full size as they rise and clipped into each other)
-		m_hoverTop = m_hoverBase;
-		m_hoverTop.z += d->m_hoverHeight;
-		if( shot < (Int)d->m_hoverAirSpots.size() )
-		{
-			const Coord3D &air = d->m_hoverAirSpots[ shot ];
-			m_hoverTop.x = launcher->getPosition()->x + air.x * forward.x - air.y * forward.y;
-			m_hoverTop.y = launcher->getPosition()->y + air.x * forward.y + air.y * forward.x;
-			m_hoverTop.z = m_hoverBase.z - overGround + air.z;
-		}
-		projectile->setPosition( &m_hoverBase );
-		projectile->setOrientation( launcher->getOrientation() );
-		if( d->m_hoverGrowFrom > 0.0f )
-			setHoverDrawScale( projectile, d->m_hoverGrowFrom );
-
-		UnsignedInt now = TheGameLogic->getFrame();
-		UnsignedInt hoverFrames = groundFrames + d->m_hoverTime + shot * (UnsignedInt)d->m_hoverStagger;
-		m_hoverStartFrame = now + groundFrames;
-		m_hoverEndFrame = now + max( hoverFrames, 1u );
-		m_lifespanFrame += hoverFrames;
-	}
-
 	projectileFireAtObjectOrPosition( victim, victimPos, detWeap, exhaustSysOverride );
 }
 
@@ -502,8 +374,6 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 {
 	const DumbProjectileBehaviorModuleData* d = getDumbProjectileBehaviorModuleData();
 	Object* projectile = getObject();
-	Real weaponSpeed = detWeap ? detWeap->getWeaponSpeed() : 0.0f;
-	Real minWeaponSpeed = detWeap ? detWeap->getMinWeaponSpeed() : 0.0f;
 
 	// At an object, the weapon has picked the shot's point on its body (Weapon::randomPointOnBody) and
 	// the shell flies there. A bridge's attack point is not on it, so a shell at a bridge aims at its
@@ -517,25 +387,10 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 		Weapon::bodyOffsetFromPoint(victim, victimPosToUse, m_aimOffset);
 	}
 
-	if( detWeap  &&  detWeap->isScaleWeaponSpeed() )
-	{
-		// Some weapons want to scale their start speed to the range
-		Real minRange = detWeap->getMinimumAttackRange();
-		Real maxRange = detWeap->getUnmodifiedAttackRange();
-		Real range = sqrt(ThePartitionManager->getDistanceSquared( projectile, &victimPosToUse, FROM_CENTER_2D ) );
-		// guard the degenerate min==max range and clamp: a shot inside the minimum range gave a
-		// negative ratio and a speed below MinWeaponSpeed (possibly <= 0, which then made
-		// ceil(dist/speed) a negative or infinite segment count below).
-		Real rangeSpan = maxRange - minRange;
-		Real rangeRatio = (rangeSpan > 0.0f) ? ((range - minRange) / rangeSpan) : 1.0f;
-		rangeRatio = clamp( 0.0f, rangeRatio, 1.0f );
-		m_flightPathSpeed = (rangeRatio * (weaponSpeed - minWeaponSpeed)) + minWeaponSpeed;
-	}
-	else
-	{
-		m_flightPathSpeed = weaponSpeed;
-	}
-	
+	// EA's ScaleWeaponSpeed slowed a lobbed shell down to MinWeaponSpeed at its minimum range, so an
+	// Inferno shell fired at 50 crawled at 75 a second. A shell leaves at its speed at any range now.
+	m_flightPathSpeed = detWeap ? detWeap->getWeaponSpeed() : 0.0f;
+
  	PhysicsBehavior* physics = projectile->getPhysics();
  	if ( d->m_tumbleRandomly && physics)
 	{
@@ -543,27 +398,6 @@ void DumbProjectileBehavior::projectileFireAtObjectOrPosition( const Object *vic
 		physics->setPitchRate( GameLogicRandomValueReal( -maxTumbleRate, maxTumbleRate ) );
 		physics->setYawRate( GameLogicRandomValueReal( -maxTumbleRate, maxTumbleRate ) );
 		physics->setRollRate( GameLogicRandomValueReal( -maxTumbleRate, maxTumbleRate ) );
-	}
-
-	// StartHeightAboveTarget: the shot comes in from high over its target, StartDistanceBack toward
-	// the launcher, and not from the launcher at all (the Maroon Beret's designated strike)
-	if( d->m_startHeightAboveTarget > 0.0f )
-	{
-		Coord3D start = victimPosToUse;
-		const Object *launcher = TheGameLogic->findObjectByID( m_launcherID );
-		if( launcher )
-		{
-			Real backX = launcher->getPosition()->x - victimPosToUse.x;
-			Real backY = launcher->getPosition()->y - victimPosToUse.y;
-			Real backLength = sqrtf( sqr( backX ) + sqr( backY ) );
-			if( backLength > 0.0f )
-			{
-				start.x += backX * d->m_startDistanceBack / backLength;
-				start.y += backY * d->m_startDistanceBack / backLength;
-			}
-		}
-		start.z = victimPosToUse.z + d->m_startHeightAboveTarget;
-		projectile->setPosition( &start );
 	}
 
 	m_flightPathStart = *getObject()->getPosition();
@@ -600,24 +434,25 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 		return false;
 	}
 
-	// An artillery shell with a flight time flies a true parabola and lands that many frames after it
-	// left, near or far, the way a gunner sets the charge and the elevation for a time on target. A
-	// Bezier whose inner points sit a third of the way along the launch and landing tangents is that
-	// parabola exactly, at an even pace, so one sample a frame is where the shell is each frame. The
-	// turret raised the barrel to the same launch pitch (WeaponTemplate::getBallisticLaunchPitch), aimed
-	// at the middle of the target, and the shot lands on a point of its body a few feet off that: the
-	// peak takes up the difference, so the shell still leaves along the barrel. A barrel nowhere near
-	// the solution (one held at its lowest pitch) moves the peak a quarter at most.
-	UnsignedInt ballisticFrames = m_detonationWeaponTmpl ? m_detonationWeaponTmpl->getBallisticFlightFrames() : 0;
-	if( ballisticFrames > 0 )
+	// An artillery shell flies a true parabola: it leaves at its weapon's speed at any range, gravity
+	// bends it down, and the range picks the angle (WeaponTemplate::getBallisticPeakHeight), the low one
+	// unless something is in its way. A Bezier whose inner points sit a third of the way along the launch and landing
+	// tangents is that parabola exactly, at an even pace, so one sample a frame is where the shell is
+	// each frame. The turret raised the barrel to the same launch pitch, aimed at the middle of the
+	// target, and the shot lands on a point of its body a few feet off that: the peak takes up the
+	// difference, so the shell still leaves along the barrel. A barrel nowhere near the solution (one
+	// held at its lowest pitch) moves the peak a quarter at most. The flight time follows from the peak
+	// under the weapon's gravity, so a higher arc lands later, as it would.
+	if( m_detonationWeaponTmpl && m_detonationWeaponTmpl->isBallistic() )
 	{
 		const Real LAUNCH_RISE_TO_PEAK_HEIGHT = 0.25f;
 		const Real PEAK_HEIGHT_TO_INNER_POINT_RISE = 4.0f / 3.0f;
 		const Real PEAK_HEIGHT_SHIFT_LIMIT = 0.25f;
+		const Real PEAK_HEIGHT_TO_FALL_TIME_SQUARED = 8.0f;
 		Coord3D span;
 		span.set( &controlPoints[3] );
 		span.sub( &controlPoints[0] );
-		Real peakHeight = m_detonationWeaponTmpl->getBallisticPeakHeight();
+		Real peakHeight = m_detonationWeaponTmpl->getBallisticPeakHeight( controlPoints[0], controlPoints[3], m_launcherID );
 		Real barrelPeakHeight = LAUNCH_RISE_TO_PEAK_HEIGHT * ( m_launchSlope * sqrtf( sqr( span.x ) + sqr( span.y ) ) - span.z );
 		peakHeight = clamp( peakHeight * ( 1.0f - PEAK_HEIGHT_SHIFT_LIMIT ), barrelPeakHeight, peakHeight * ( 1.0f + PEAK_HEIGHT_SHIFT_LIMIT ) );
 		// and never under the ground on the way: the barrel was raised for the ridge too
@@ -631,7 +466,10 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 			controlPoints[inner].z = controlPoints[0].z + share * span.z + innerRise;
 		}
 		if( recalcNumSegments )
-			m_flightPathSegments = ballisticFrames + 1;
+		{
+			Real flightFrames = sqrtf( PEAK_HEIGHT_TO_FALL_TIME_SQUARED * peakHeight / m_detonationWeaponTmpl->getBallisticGravity() );
+			m_flightPathSegments = max( 1, REAL_TO_INT_CEIL( flightFrames ) ) + 1;
+		}
 		BezierSegment( controlPoints ).getSegmentPoints( m_flightPathSegments, &m_flightPath );
 		return true;
 	}
@@ -658,20 +496,8 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 	// Z's are determined using the highest intervening height so they won't hit hills, low end bounded by current Zs
 	highestInterveningTerrain = max( highestInterveningTerrain, controlPoints[0].z );
 	highestInterveningTerrain = max( highestInterveningTerrain, controlPoints[3].z );
-	// A path whose heights are fixed is a tall lob close in and a flat one far out. HeightScaleDistance
-	// scales both with the shot's run along the ground, so a near shot climbs less and comes down at
-	// about the angle a far one does (the Alpagu's drone); HeightScaleMinimum keeps some climb point
-	// blank. Off at zero, and then the heights are used exactly as written.
-	Real firstHeight = d->m_firstHeight;
-	Real secondHeight = d->m_secondHeight;
-	if( d->m_heightScaleDistance > 0.0f )
-	{
-		Real heightScale = clamp( d->m_heightScaleMinimum, targetRun / d->m_heightScaleDistance, 1.0f );
-		firstHeight *= heightScale;
-		secondHeight *= heightScale;
-	}
-	controlPoints[1].z = highestInterveningTerrain + firstHeight;
-	controlPoints[2].z = highestInterveningTerrain + secondHeight;
+	controlPoints[1].z = highestInterveningTerrain + d->m_firstHeight;
+	controlPoints[2].z = highestInterveningTerrain + d->m_secondHeight;
 
 	if( d->m_straightWhenClear && m_launchSlope < max( targetSlope, 0.0f ) + STRAIGHT_SHOT_MAX_BARREL_SLOPE
 		&& TheTerrainLogic->isClearLineOfSight( controlPoints[0], controlPoints[3] ) )		// the real ground, where an Art of Defense shot may see through it
@@ -706,7 +532,7 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 	//
 	// The curve is sampled where a retail (30 Hz) frame put the shell, and the frames in between fly the
 	// straight line to the next sample, so a path looks and lasts as it did. Sampled at every frame, a
-	// fast shot met points of the curve retail never visited: an instant tracer with FirstHeight 300
+	// fast shot met points of the curve retail never visited: mods give an instant tracer FirstHeight 300
 	// and WeaponSpeed 9999, which retail sampled at its two ends only, and at 60 Hz the third of four
 	// samples flew it 200 into the air.  The step is the logic rate's on purpose, not the game speed's:
 	// m_flightPathSpeed is already a game-speed distance per tick, so the flight lasts its game time at
@@ -727,7 +553,7 @@ Bool DumbProjectileBehavior::calcFlightPath(Bool recalcNumSegments)
 	{
 		retailSegments = m_flightPathSegments > 1 ? (m_flightPathSegments - 1) / LOGICFRAMES_PER_RETAIL_FRAME + 1 : m_flightPathSegments;
 	}
-	// A speed of zero or next to it asks for a flight of hundreds of
+	// A speed of zero or next to it (every crash report of this ran End of Days) asks for a flight of hundreds of
 	// millions of frames, or an infinite one that comes back as INT_MIN. The path that size needs is
 	// gigabytes, and a request past 2 GB came back from the allocator short and was written past its
 	// end. Ten minutes of flight is more than any shell flies; past that the path is as wrong as one
@@ -890,45 +716,6 @@ UpdateSleepTime DumbProjectileBehavior::update()
 		// lifetime demands detonation
 		detonate();
 		return UPDATE_SLEEP_NONE;
-	}
-
-	if( m_hoverEndFrame != 0 )
-	{
-		UnsignedInt now = TheGameLogic->getFrame();
-		if( now < m_hoverEndFrame )
-		{
-			// rising over the first half of HoverTime, then holding
-			UnsignedInt riseFrames = max( (UnsignedInt)d->m_hoverTime / 2, 1u );
-			Real risen = now < m_hoverStartFrame ? 0.0f : min( 1.0f, (Real)( now - m_hoverStartFrame ) / (Real)riseFrames );
-			Coord3D pos = m_hoverBase;
-			pos.x += risen * ( m_hoverTop.x - m_hoverBase.x );
-			pos.y += risen * ( m_hoverTop.y - m_hoverBase.y );
-			pos.z += risen * ( m_hoverTop.z - m_hoverBase.z );
-			getObject()->setPosition( &pos );
-			// held, not falling: gravity left to pile up pulls one standing a little over the ground
-			// (a HoverSpot's Z) through it within a few frames, and the landing set it off
-			if( getObject()->getPhysics() )
-				getObject()->getPhysics()->scrubVelocityZ( 0.0f );
-			// picture only: drawn at the size the hands held it on the ground, full size once up
-			if( d->m_hoverGrowFrom > 0.0f )
-				setHoverDrawScale( getObject(), d->m_hoverGrowFrom + risen * ( 1.0f - d->m_hoverGrowFrom ) );
-			return UPDATE_SLEEP_NONE;
-		}
-
-		// off the hover onto the path, from where it holds to where its target stands now
-		m_hoverEndFrame = 0;
-		if( d->m_hoverGrowFrom > 0.0f )
-			setHoverDrawScale( getObject(), 1.0f );
-		m_flightPathStart = *getObject()->getPosition();
-		Object* victim = TheGameLogic->findObjectByID( m_victimID );
-		if( victim )
-			Weapon::pointFromBodyOffset( victim, m_aimOffset, m_flightPathEnd );
-		if( !calcFlightPath( true ) )
-		{
-			detonate();
-			return UPDATE_SLEEP_NONE;
-		}
-		m_currentFlightPathStep = 0;
 	}
 
 	if( m_currentFlightPathStep >= m_flightPath.size() )
@@ -1103,7 +890,8 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 	// version 6 adds the hover (HoverTime): where it stands, when it rose and when it leaves
 	// version 7 adds where it rises to (HoverAirSpot); before it, HoverHeight straight up
 	// version 8 adds the path's points (see the end)
-	XferVersion currentVersion = 8;
+	// version 9 drops the hover again; 6 to 8 read it and throw it away
+	XferVersion currentVersion = 9;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -1169,19 +957,20 @@ void DumbProjectileBehavior::xfer( Xfer *xfer )
 	if( version >= 5 )
 		xfer->xferCoord3D( &m_aimOffset );
 
-	if( version >= 6 )
+	if( version >= 6 && version <= 8 )
 	{
-		xfer->xferCoord3D( &m_hoverBase );
-		xfer->xferUnsignedInt( &m_hoverStartFrame );
-		xfer->xferUnsignedInt( &m_hoverEndFrame );
+		Coord3D discardHoverBase;
+		UnsignedInt discardHoverStartFrame;
+		UnsignedInt discardHoverEndFrame;
+		xfer->xferCoord3D( &discardHoverBase );
+		xfer->xferUnsignedInt( &discardHoverStartFrame );
+		xfer->xferUnsignedInt( &discardHoverEndFrame );
 	}
 
-	if( version >= 7 )
-		xfer->xferCoord3D( &m_hoverTop );
-	else if( xfer->getXferMode() == XFER_LOAD )
+	if( version == 7 || version == 8 )
 	{
-		m_hoverTop = m_hoverBase;
-		m_hoverTop.z += getDumbProjectileBehaviorModuleData()->m_hoverHeight;
+		Coord3D discardHoverTop;
+		xfer->xferCoord3D( &discardHoverTop );
 	}
 
 	// version 8 saves the path's points: a shell following its victim bends the rest of its path in

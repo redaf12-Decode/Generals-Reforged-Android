@@ -61,6 +61,7 @@
 #include "GameClient/TouchBox.h"
 #include "GameClient/TouchControls.h"
 #include "GameClient/TouchUI.h"
+#include "GameNetwork/Online/OnlineQueues.h"
 #include "GameClient/UIStyle.h"
 #include "GameLogic/AI.h"
 #include "GameLogic/ApocalypseDirector.h"
@@ -1803,6 +1804,13 @@ void PopulateInGameDiplomacyPopup( void )
 		{
 			const Bool isInGame = seatInGame(slot, slotNum);
 			Player *player = playerInSlot(slotNum);
+			// a seat the match made no Player for has no row
+			if (player == NULL)
+			{
+				DEBUG_LOG(("DIPLOMACY frame %d: seat %d has no player, state %d template %d team %d, game mode %d\n", TheGameLogic->getFrame(),
+					slotNum, (Int)slot->getState(), slot->getPlayerTemplate(), slot->getTeamNumber(), (Int)TheGameLogic->getGameMode()));
+				continue;
+			}
 
 			if (slot->isHuman() && TheGameInfo->getLocalSlotNum() != slotNum && isInGame)
 			{
@@ -1834,7 +1842,7 @@ void PopulateInGameDiplomacyPopup( void )
 				UnicodeString shown = slot->getName();
 				badgeNickInRow[rowNum].clear();
 				if (slot->isHuman())
-					badgeNickInRow[rowNum].translate( shown );		// no card unless online: no badges
+					badgeNickInRow[rowNum] = OnlineNickBytes( shown );		// no card unless online: no badges
 				// a network player's platform before his name, the room for it in spaces
 				platformInRow[rowNum] = TheRecorder->isMultiplayer() ? LobbySlotPlatform(slot) : 0;
 				if (platformInRow[rowNum])

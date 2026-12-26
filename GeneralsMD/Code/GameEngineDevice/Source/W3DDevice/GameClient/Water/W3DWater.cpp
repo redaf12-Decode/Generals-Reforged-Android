@@ -303,7 +303,7 @@ static Int applyShroudToRiverDiffuse(W3DShroud *shroud, Real x, Real y, Int diff
 
 	const Int cellX = REAL_TO_INT_FLOOR( x / shroud->getCellWidth() );
 	const Int cellY = REAL_TO_INT_FLOOR( y / shroud->getCellHeight() );
-	const Int level = shroud->getShroudLevel( cellX, cellY );	// 0 = black, 255 = clear
+	const Int level = shroud->getTexelLevel( cellX, cellY );	// 0 = black, 255 = clear; past the map the border's own, not black
 
 	if (level >= 255)
 		return diffuse;
@@ -627,9 +627,13 @@ void WaterRenderObjClass::addSkirtSeaRuns(const ICoord3D &a, const ICoord3D &b, 
 		return;
 	const Int REACH = (Int)TerrainSkirt::REACH;
 	const Int CELL = (Int)MAP_XY_FACTOR;
-	const Int HALF_CELL = CELL/2;
+	// Out to the shore, which lies before the dry sample: half way there the water ended in a straight cut.
+	// The dry sample itself stays outside, or the skirt would lay sea floor under it.
+	const Int TO_SHORE = CELL - 1;
 	const Int lowU = min(ua, ub), highU = max(ua, ub);
-	const Int first = (Int)ceilf((Real)lowU/CELL), last = (Int)floorf((Real)highU/CELL);
+	// A run that starts or ends with its side goes all the way to the side's corner, where the next side's
+	// strip begins, and a side between two samples goes by the one past it: each left a slit in the sea.
+	const Int first = (Int)ceilf((Real)lowU/CELL), last = max(first, (Int)floorf((Real)highU/CELL));
 	const Int samples = alongX ? w : h;
 	auto pointAt = [&](Int u) {
 		const Real t = (Real)(u - ua)/(Real)(ub - ua);
@@ -639,24 +643,25 @@ void WaterRenderObjClass::addSkirtSeaRuns(const ICoord3D &a, const ICoord3D &b, 
 		p.z = REAL_TO_INT_FLOOR(a.z + (b.z - a.z)*t + 0.5f);
 		return p;
 	};
+	auto wetAt = [&](Int s) -> Bool {
+		if (s < first || s > last)
+			return FALSE;
+		const Int cell = max(0, min(samples - 1, s + border));
+		const Int index = edge == SKIRT_SEA_BOTTOM ? cell : (edge == SKIRT_SEA_TOP ? (h - 1)*w + cell
+			: (edge == SKIRT_SEA_LEFT ? cell*w : cell*w + w - 1));
+		return data[index]*MAP_HEIGHT_SCALE < (Real)pointAt(s*CELL).z;
+	};
 	Int runStart = 0;
 	Bool inRun = FALSE;
 	for (Int s = first; s <= last + 1; ++s) {
-		Bool wet = FALSE;
-		if (s <= last) {
-			const Int cell = max(0, min(samples - 1, s + border));
-			const Int index = edge == SKIRT_SEA_BOTTOM ? cell : (edge == SKIRT_SEA_TOP ? (h - 1)*w + cell
-				: (edge == SKIRT_SEA_LEFT ? cell*w : cell*w + w - 1));
-			wet = data[index]*MAP_HEIGHT_SCALE < (Real)pointAt(s*CELL).z;
-		}
+		// the skirt has a corner on every even sample: one dry odd one between two wet lies over sea floor
+		const Bool wet = wetAt(s) || (((s + border) & 1) != 0 && wetAt(s - 1) && wetAt(s + 1));
 		if (wet && !inRun) {
 			runStart = s;
 			inRun = TRUE;
 		} else if (!wet && inRun) {
 			inRun = FALSE;
-			const Int start = max(lowU, runStart*CELL - HALF_CELL), end = min(highU, (s - 1)*CELL + HALF_CELL);
-			if (end <= start)
-				continue;
+			const Int start = runStart == first ? lowU : runStart*CELL - TO_SHORE, end = s > last ? highU : (s - 1)*CELL + TO_SHORE;
 			const ICoord3D near0 = pointAt(start), near1 = pointAt(end);
 			ICoord3D quad[4] = { near0, near1, near1, near0 };
 			if (edge == SKIRT_SEA_LEFT) quad[2].x = quad[3].x = -border*CELL - REACH;
@@ -824,9 +829,13 @@ void WaterRenderObjClass::addSkirtRivers(uintptr_t *added)
 			carried.center.z = 0.0f;
 			carried.radius = 0.5f*sqrtf((maxX - minX)*(maxX - minX) + (maxY - minY)*(maxY - minY));
 			m_waterPolygonsForDraw.push_back(std::move(carried));
+			// The bed is dug from the map's edge on.  A generated river's own strip already runs past it, and
+			// dug from that strip's end the ground stood between the two as a dam.  Half a width further back
+			// for the corner a slanted river leaves by; the map's own ground is not the skirt's to dig.
+			const Real back = inside < 0.0f ? -inside/(dx*nx + dy*ny) + 0.5f*width : 0.0f;
 			TerrainSkirt::Trail trail;
-			trail.x = cx;
-			trail.y = cy;
+			trail.x = cx - dx*back;
+			trail.y = cy - dy*back;
 			trail.dx = dx;
 			trail.dy = dy;
 			trail.halfWidth = 0.5f*width;
@@ -1295,54 +1304,18 @@ void WaterRenderObjClass::updateModernWaterShore(void)
 	if (m_modernShoreAttempted != m_modernShoreRevision) {
 		m_modernShoreAttempted = m_modernShoreRevision;
 		m_modernShoreReady = FALSE;
-		if (WaterScreenReflection::Supported()) {
-			prepareModernWaterShore();
-			ModernShorePreparation &prepared=m_modernShorePreparation;
-			if (prepared.result==WaterShoreHistory::BuildResult::Ready) {
-				WaterShoreHistory::Parameters settings;
-				settings.maximumRate=WaterShoreFoam::MaximumRate;
-				if (m_modernShoreHistory.InstallPrepared(std::move(prepared.topology),m_modernShoreRevision,
-					m_modernWaveTime,settings)==WaterShoreHistory::BuildResult::Ready) {
-					m_modernShoreSource=std::move(prepared.source);
-					m_modernShoreReady=TRUE;
-				}
-			}
-			m_modernShorePreparation=ModernShorePreparation();
-		} else {
-			std::vector<double> levels;
-			for (const auto &polygon : m_modernOpticalPolygons) {
-				if (polygon.points.size() < 3) continue;
-				const double level = polygon.points[0].z;
-				Bool flat = TRUE;
-				for (const auto &p : polygon.points) flat = flat && fabs(double(p.z) - level) < .01;
-				if (flat && std::find(levels.begin(), levels.end(), level) == levels.end()) levels.push_back(level);
-			}
-			std::sort(levels.begin(), levels.end());
-			WaterShoreHistory::BuildResult result = WaterShoreHistory::BuildResult::Invalid;
-			if (m_modernOpticalPolygonsValid && !m_modernHeights.empty() && levels.size() <= WaterShoreHistory::MaxLevels) {
-				// Complete every level before collecting pointers: texture-vector reallocation cannot
-				// invalidate a source field, and camera order cannot choose the retained history levels.
-				for (double level : levels) modernWaterOpticalTexture(Real(level));
-				std::vector<WaterShoreSource::Level> fields;
-				for (double level : levels) for (const auto &field : m_modernOpticalTextures)
-					if (field.level == level) {
-						fields.push_back({level, &field.shoreContext});
-						break;
-					}
-				WaterShoreSource::Batch candidate;
-				if (fields.size() == levels.size()) result = candidate.Build(m_modernHeights.data(), m_modernHeightWidth,
-					m_modernHeightHeight, m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, m_modernOpticalPolygons, fields);
-				if (result == WaterShoreHistory::BuildResult::Ready) {
-					WaterShoreHistory::Parameters settings;
-					settings.maximumRate = WaterShoreFoam::MaximumRate;
-					result = m_modernShoreHistory.Install(candidate.Grid(), candidate.Cells(), m_modernShoreRevision, m_modernWaveTime, settings);
-					if (result == WaterShoreHistory::BuildResult::Ready) {
-						m_modernShoreSource = std::move(candidate);
-						m_modernShoreReady = TRUE;
-					}
-				}
+		prepareModernWaterShore();
+		ModernShorePreparation &prepared=m_modernShorePreparation;
+		if (prepared.result==WaterShoreHistory::BuildResult::Ready) {
+			WaterShoreHistory::Parameters settings;
+			settings.maximumRate=WaterShoreFoam::MaximumRate;
+			if (m_modernShoreHistory.InstallPrepared(std::move(prepared.topology),m_modernShoreRevision,
+				m_modernWaveTime,settings)==WaterShoreHistory::BuildResult::Ready) {
+				m_modernShoreSource=std::move(prepared.source);
+				m_modernShoreReady=TRUE;
 			}
 		}
+		m_modernShorePreparation=ModernShorePreparation();
 	}
 	if (m_modernShoreReady && m_modernShoreHistory.ValidFor(m_modernShoreRevision)) {
 		const auto result = m_modernShoreHistory.Advance(m_modernWaveTime, m_modernShoreSource);
@@ -1447,25 +1420,19 @@ void WaterRenderObjClass::bindModernWaterFoam(Real level, Bool river)
 					const auto &states = m_modernShoreHistory.Preview(m_modernShoreSource);
 					const WaterShoreHistory::Mapping shoreMap = {map.originX, map.originY, map.widthWorld, map.heightWorld,
 						map.widthPixels, map.heightPixels};
-					if (WaterScreenReflection::Supported()) {
-						atlas=field.shoreLookup.Prepare(m_modernShoreHistory.Domain(),shoreMap,level,m_modernShoreRevision,m_modernShoreSource.Support());
-						if (atlas) {
-							if (field.shoreBreakupBuild!=field.shoreLookup.BuildCount()) {
-								field.shoreBreakup.assign(pixels.size(),0);
-								field.shoreLookup.ForEachSample([&](size_t n,double x,double y) {
-									field.shoreBreakup[n]=float(WaterShoreSource::SpatialBreakup(x,y));
-								});
-								field.shoreBreakupBuild=field.shoreLookup.BuildCount();
-							}
-							auto coverage=[&](const WaterShoreHistory::State &state,double,double,double,size_t n) {
-								return WaterShoreSource::CoverageFromBreakup(state,field.shoreBreakup[n]);
-							};
-							atlas=field.shoreLookup.Rasterize(states,m_modernWaveTime,coverage,pixels);
+					atlas=field.shoreLookup.Prepare(m_modernShoreHistory.Domain(),shoreMap,level,m_modernShoreRevision,m_modernShoreSource.Support());
+					if (atlas) {
+						if (field.shoreBreakupBuild!=field.shoreLookup.BuildCount()) {
+							field.shoreBreakup.assign(pixels.size(),0);
+							field.shoreLookup.ForEachSample([&](size_t n,double x,double y) {
+								field.shoreBreakup[n]=float(WaterShoreSource::SpatialBreakup(x,y));
+							});
+							field.shoreBreakupBuild=field.shoreLookup.BuildCount();
 						}
-					} else {
-						auto coverage = WaterShoreSource::Coverage;
-						atlas = WaterShoreHistory::RasterizeAlpha(m_modernShoreHistory.Domain(), states, shoreMap, level, m_modernWaveTime,
-							coverage, pixels, m_modernShoreSource.Support());
+						auto coverage=[&](const WaterShoreHistory::State &state,double,double,double,size_t n) {
+							return WaterShoreSource::CoverageFromBreakup(state,field.shoreBreakup[n]);
+						};
+						atlas=field.shoreLookup.Rasterize(states,m_modernWaveTime,coverage,pixels);
 					}
 				}
 				if (atlas) {
@@ -1546,7 +1513,6 @@ void WaterRenderObjClass::synchronizeWaterStyle(void)
 	clearModernWaterFoam();
 	clearModernWaterHulls();
 	invalidateModernWaterShore();
-	m_modernProjectedSamples.clear();
 	m_modernObstacles.clear();
 	m_modernPatchObstacles.clear();
 	m_modernObstacleIndex.Clear();
@@ -1868,7 +1834,6 @@ void WaterRenderObjClass::clearModernWaterOpticalTextures(void)
 	PosixWaterCleanClear(DX8Wrapper::_Get_D3D_Device());
 #endif
 	clearModernWaterRenderCaches();
-	m_modernProjectedSamples.clear();
 	m_modernObstacleIndex.Clear();
 	for (size_t i=0;i<m_modernOpticalTextures.size();++i) {
 		REF_PTR_RELEASE(m_modernOpticalTextures[i].texture);
@@ -3759,7 +3724,6 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 	}
 	if (windGain != m_modernWindGain) {
 		clearModernWaterRenderCaches();
-		m_modernProjectedSamples.clear();
 		m_modernWindGain = windGain;
 	}
 	WaterShoreOverlay::Scope shoreScope(DX8Wrapper::_Get_D3D_Device(),
@@ -3847,21 +3811,16 @@ void WaterRenderObjClass::Render(RenderInfoClass & rinfo)
 		m_modernProjectedColumns=projected.columns;m_modernProjectedRows=projected.rows;
 		m_modernProjectedWidth=targetWidth;m_modernProjectedHeight=targetHeight;
 		m_modernProjectedBudget=min(size_t(60000),available/size_t(max(1,modernFlatPatches)));
-		// Per-frame reuse shares lattice vertices across flat patches/levels, while never keeping
-		// stale terrain, moving hulls, wave time or camera state from a previous render.
-		m_modernProjectedSamples.clear();
-		if (WaterScreenReflection::Supported()) {
-			const auto &quality=WaterPerformanceSettings::Applied();
-			WaterRenderCaches::Settings settings;
-			settings.reflectionMode=m_waterReflectionMode;
-			settings.refraction=quality.refraction;
-			settings.reflectionDetail=quality.reflectionDetail;
-			settings.requestedFftResolution=quality.requestedFftResolution;
-			settings.activeFftResolution=quality.activeFftResolution;
-			settings.sceneReflections=quality.sceneReflections;
-			settings.width=targetWidth;settings.height=targetHeight;
-			m_modernRenderCaches.BeginRender(settings);
-		}
+		const auto &quality=WaterPerformanceSettings::Applied();
+		WaterRenderCaches::Settings settings;
+		settings.reflectionMode=m_waterReflectionMode;
+		settings.refraction=quality.refraction;
+		settings.reflectionDetail=quality.reflectionDetail;
+		settings.requestedFftResolution=quality.requestedFftResolution;
+		settings.activeFftResolution=quality.activeFftResolution;
+		settings.sceneReflections=quality.sceneReflections;
+		settings.width=targetWidth;settings.height=targetHeight;
+		m_modernRenderCaches.BeginRender(settings);
 		m_modernObstacleIndex.Clear();
 
 		m_modernProjectedCacheEnabled=visibleFlatPatches>1;
@@ -5154,7 +5113,6 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 	WaterProjectedMesh::Mesh projectedMesh;
 	WaterPreparedMeshCache::Cache::View preparedView;
 	const WaterProjectedMesh::Mesh *preparedMesh=&projectedMesh;
-	const Bool reuseWater=WaterScreenReflection::Supported();
 	WaterFftGeometry::SeamFade fftSeam;
 
 	Bool projected = FALSE;
@@ -5207,14 +5165,9 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 				boundaryKnots.push_back({{a.x + dx * t, a.y + dy * t}, edge, i, t});
 			}
 		}
-		Bool built=FALSE;
-		if (separation > WaterSurfaceModel::MaxDisplacement*2 && projection.Prepare()) {
-			if (reuseWater) built=m_modernRenderCaches.topology.Build(polygon,projection,
-				{m_modernProjectedColumns,m_modernProjectedRows},projectedMesh,m_modernProjectedBudget,boundaryKnots);
-			else built=WaterProjectedMesh::Build(polygon,projection,{m_modernProjectedColumns,m_modernProjectedRows},
-				projectedMesh,m_modernProjectedBudget,boundaryKnots);
-		}
-		if (built) {
+		if (separation > WaterSurfaceModel::MaxDisplacement*2 && projection.Prepare() &&
+			m_modernRenderCaches.topology.Build(polygon,projection,{m_modernProjectedColumns,m_modernProjectedRows},
+				projectedMesh,m_modernProjectedBudget,boundaryKnots)) {
 			projected = TRUE;
 			vertexCount = (Int) projectedMesh.vertices.size();
 			fftSeam.Prepare(polygon, projection, {m_modernProjectedColumns, m_modernProjectedRows});
@@ -5288,7 +5241,7 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 						mesh, m_modernHeights.data(), m_modernHeightWidth, m_modernHeightHeight,
 						m_modernHeightBorder, MAP_XY_FACTOR, MAP_HEIGHT_SCALE, points[0].Z,
 						WaterSurfaceModel::MaxDisplacement + 0.01f,
-						WaterFftGeometry::MaxHorizontalDisplacement + 0.01f, reuseWater?&m_modernRenderCaches.terrain:NULL);
+						WaterFftGeometry::MaxHorizontalDisplacement + 0.01f, &m_modernRenderCaches.terrain);
 				}
 
 				if (waveCageAvailable)
@@ -5315,10 +5268,8 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 				// Waterline clipping also leaves unreferenced dry vertices behind.
 				WaterTerrainCulling::CompactVertices(mesh);
 			};
-			if (reuseWater) {
-				preparedView=m_modernRenderCaches.prepared.ProcessView(projectedMesh,points[0].Z,cullTerrain,waveCageAvailable,prepareSurface);
-				preparedMesh=&preparedView.Get();
-			} else prepareSurface(projectedMesh);
+			preparedView=m_modernRenderCaches.prepared.ProcessView(projectedMesh,points[0].Z,cullTerrain,waveCageAvailable,prepareSurface);
+			preparedMesh=&preparedView.Get();
 			vertexCount = (Int) preparedMesh->vertices.size();
 		}
 	}
@@ -5336,20 +5287,12 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 			auto makeBaseVertex = [&](const WaterSurfaceModel::Point &p, Bool boundarySample = FALSE) {
 				const Bool share = m_modernProjectedCacheEnabled || boundarySample;
 				const WaterProjectedMesh::WorldKey key = WaterProjectedMesh::SampleKey(p.x, p.y, p.z);
-				const ModernProjectedSample *cached=NULL;
-				if (share) {
-					if (reuseWater) cached=m_modernRenderCaches.samples.Find(key);
-					else {
-						const auto found=m_modernProjectedSamples.find(key);
-						if (found!=m_modernProjectedSamples.end()) cached=&found->second;
-					}
-				}
+				const ModernProjectedSample *cached=share?m_modernRenderCaches.samples.Find(key):NULL;
 				ModernProjectedSample sample;
 				if (cached) {
 					sample = *cached;
 				} else {
-					WaterStaticSampleCache::Sample fields;
-					if (reuseWater) fields=m_modernRenderCaches.staticSamples.Get(p.x,p.y,p.z,[&]() {
+					const WaterStaticSampleCache::Sample fields=m_modernRenderCaches.staticSamples.Get(p.x,p.y,p.z,[&]() {
 						WaterStaticSampleCache::Sample value;
 						value.offshore=WaterSurfaceModel::SampleOffshore(oceanContext->ocean.data(),m_modernHeightWidth,m_modernHeightHeight,
 							p.x/MAP_XY_FACTOR+m_modernHeightBorder,p.y/MAP_XY_FACTOR+m_modernHeightBorder,MAP_XY_FACTOR);
@@ -5360,25 +5303,18 @@ void WaterRenderObjClass::drawModernWaterPatch(const Vector3 points[4], Bool riv
 						value.terrainDamping=WaterSurfaceModel::TerrainDamping(value.terrainDepth,value.offshore.height);
 						return value;
 					});
-					const WaterSurfaceModel::Sample offshore = reuseWater?fields.offshore: WaterSurfaceModel::SampleOffshore(oceanContext->ocean.data(),
-						m_modernHeightWidth, m_modernHeightHeight, p.x / MAP_XY_FACTOR + m_modernHeightBorder,
-							p.y / MAP_XY_FACTOR + m_modernHeightBorder, MAP_XY_FACTOR);
+					const WaterSurfaceModel::Sample &offshore = fields.offshore;
 					sample.obstacle = sample.hullFreeObstacle = 1;
 					Real terrainDepth = 0, hullFreeDamping = 0;
-					const Real terrain[2]={reuseWater?fields.terrainDepth:0,reuseWater?fields.terrainDamping:1};
+					const Real terrain[2]={fields.terrainDepth,fields.terrainDamping};
 					sample.damping = modernWaterDamping(p.x, p.y, p.z, offshore.height, &sample.obstacle, &terrainDepth, &hullFreeDamping,
-						waveCage ? &sample.hullFreeObstacle : NULL,reuseWater?terrain:NULL);
+						waveCage ? &sample.hullFreeObstacle : NULL,terrain);
 					sample.offshore = offshore.height;
-					sample.exposure = reuseWater?fields.exposure:WaterSurfaceModel::SampleOffshore(oceanContext->shoreContext.exposure.data(),
-						m_modernHeightWidth, m_modernHeightHeight, p.x / MAP_XY_FACTOR + m_modernHeightBorder,
-						p.y / MAP_XY_FACTOR + m_modernHeightBorder, MAP_XY_FACTOR).height;
+					sample.exposure = fields.exposure;
 					sample.fftDamping = WaterFftGeometry::SafeDamping(hullFreeDamping, terrainDepth);
 					sample.height = sample.damping > 0 ? WaterSurfaceModel::EvaluateBlendedHeight(p.x, p.y, m_modernWaveTime,
 						offshore) * sample.damping * m_modernWindGain : 0;
-					if (share) {
-						if (reuseWater) m_modernRenderCaches.samples.Store(key,sample);
-						else if (m_modernProjectedSamples.size()<WaterSurfaceModel::VertexBudget) m_modernProjectedSamples.emplace(key,sample);
-					}
+					if (share) m_modernRenderCaches.samples.Store(key,sample);
 				}
 				VertexFormatXYZNDUV2 result;
 				result.x = p.x;

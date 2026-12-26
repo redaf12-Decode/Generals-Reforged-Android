@@ -48,12 +48,15 @@
 #include "GameClient/LanguageFilter.h"
 #include "GameClient/MapUtil.h"
 #include "GameClient/MessageBox.h"
+#include "GameClient/OnlineChat.h"
+#include "GameClient/SoloLan.h"
 #include "GameClient/UIStyle.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/FileTransfer.h"
 #include "GameNetwork/GameDataMatch.h"
 #include "GameNetwork/LANAPICallbacks.h"
 #include "GameNetwork/NetworkUtil.h"
+#include "GameNetwork/RoomPicks.h"
 
 LANAPI *TheLAN = NULL;
 extern Bool LANbuttonPushed;
@@ -296,6 +299,7 @@ Bool LANAPI::StartAutomatedGame( AsciiString mapName, Int seed, const UnsignedIn
 			m_name = playerName;
 	}
 
+	GameInfoSeatUnitsFromCommandLine( game );
 	game->setNext( NULL );
 	game->setMap( mapName );
 	game->setIncomeSharing( TheGlobalData->m_incomeSharing );
@@ -307,6 +311,9 @@ Bool LANAPI::StartAutomatedGame( AsciiString mapName, Int seed, const UnsignedIn
 	game->setDayNight( TheGlobalData->m_dayNight );
 	game->setSupplyRegrow( findEarlyCommandLineOption( L"-nosupplyregrow" ) == NULL );	// RG=0 in every copy's string alike
 	game->setExtremeAI( findEarlyCommandLineOption( L"-extremeai" ) != NULL );	// EX=0 in every copy's string alike without it
+	game->setFearlessAI( findEarlyCommandLineOption( L"-fearlessai" ) != NULL );	// FA=1 in every copy's string alike with it
+	game->setAutoTunneling( findEarlyCommandLineOption( L"-noautotunnel" ) == NULL );	// AT=0 the same
+	game->setUnitRepeat( findEarlyCommandLineOption( L"-nounitrepeat" ) == NULL );	// UR=0 the same
 	Int speed = theAutomatedGameSpeed;
 	if (speed <= 0)
 		speed = findEarlyCommandLineOption( L"-gamespeed" ) != NULL ? TheGlobalData->m_autoSkirmishGameSpeedPercent : RETAIL_GAME_SPEED_PERCENT;
@@ -416,6 +423,10 @@ void LANAPI::OnGameStart( void )
       pref.setInt( "DayNight", m_currentGame->getDayNight() ? 1 : 0 );
       pref.setInt( "SupplyRegrow", m_currentGame->getSupplyRegrow() ? 1 : 0 );
       pref.setInt( "ExtremeAI", m_currentGame->getExtremeAI() ? 1 : 0 );
+      pref.setInt( "AISurrender", m_currentGame->getAISurrender() ? 1 : 0 );
+      pref.setInt( "FearlessAI", m_currentGame->getFearlessAI() ? 1 : 0 );
+      pref.setInt( "AutoTunneling", m_currentGame->getAutoTunneling() ? 1 : 0 );
+      pref.setInt( "UnitRepeat", m_currentGame->getUnitRepeat() ? 1 : 0 );
       pref.setInt( "AodLevel", m_currentGame->getAodLevel() );
       pref.setInt( "IncomeSharing", m_currentGame->getIncomeSharing() );
       pref.setInt( "TechRespawn", m_currentGame->getTechRespawn() );
@@ -612,6 +623,7 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 				}
 				else if (key == "PlayerTemplate")
 				{
+					val = PlayerTemplateFromSlotField(options.str()+1);
 					if (IsValidPlayerTemplatePick(val) && val != slot->getPlayerTemplate())
 					{
 						slot->setPlayerTemplate(val);
@@ -691,6 +703,11 @@ void LANAPI::OnGameOptions( UnsignedInt playerIP, Int playerSlot, AsciiString op
 						change = true;
 						shouldUnaccept = true;
 					}
+				}
+				else if (key == "Unit")
+				{
+					slot->setUnit(val > 0 && val <= USHRT_MAX ? (UnsignedShort)val : 0);
+					change = true;
 				}
 				else if (key == "NAT")
 				{
@@ -776,13 +793,10 @@ void LANAPI::OnGameJoin( ReturnType ret, LANGameInfo *theGame )
 {
 	if (ret == RET_OK)
 	{
-		LANbuttonPushed = true;
-		TheShell->push( AsciiString("Menus/LanGameOptionsMenu.wnd") );
 		//lanUpdateSlotList();
 
 		LANPreferences pref;
-		AsciiString options;
-		options.format("PlayerTemplate=%d", pref.getPreferredFaction());
+		AsciiString options = RoomWish("PlayerTemplate", pref.getPreferredFaction());
 		RequestGameOptions(options, true);
 		options.format("Color=%d", pref.getPreferredColor());
 		RequestGameOptions(options, true);
@@ -817,9 +831,8 @@ void LANAPI::OnHostLeave( void )
 	DEBUG_ASSERTCRASH(!m_inLobby && m_currentGame, ("Game info is gone!"));
 	if (m_inLobby || !m_currentGame)
 		return;
-	LANbuttonPushed = true;
 	DEBUG_LOG(("Host left - popping to lobby\n"));
-	TheShell->pop();
+	soloLanLeft();
 }
 
 void LANAPI::OnPlayerLeave( UnicodeString player )
@@ -844,9 +857,8 @@ void LANAPI::OnPlayerLeave( UnicodeString player )
 				pref["Map"] = AsciiStringToQuotedPrintable(m_currentGame->getMap());
 			pref.write();
 		}
-		LANbuttonPushed = true;
 		DEBUG_LOG(("OnPlayerLeave says we're leaving!  pop away!\n"));
-		TheShell->pop();
+		soloLanLeft();
 	}
 	else
 	{
@@ -876,9 +888,6 @@ void LANAPI::OnGameCreate( ReturnType ret )
 	if (ret == RET_OK)
 	{
 
-		LANbuttonPushed = true;
-		TheShell->push( AsciiString("Menus/LanGameOptionsMenu.wnd") );
-
 		RequestLobbyLeave( false );
 		//RequestGameAnnounce( ); // can't do this here, since we don't have a map set
 	}
@@ -886,17 +895,8 @@ void LANAPI::OnGameCreate( ReturnType ret )
 	{
 		if(m_inLobby)
 		{
-			switch( ret )
-			{
-			case RET_GAME_EXISTS:
-				GadgetListBoxAddEntryText(listboxChatWindow, TheGameText->fetch("LAN:ErrorGameExists"), chatSystemColor, -1, -1);
-				break;
-			case RET_BUSY:
-				GadgetListBoxAddEntryText(listboxChatWindow, TheGameText->fetch("LAN:ErrorBusy"), chatSystemColor, -1, -1);
-				break;
-			default:
-				GadgetListBoxAddEntryText(listboxChatWindow, TheGameText->fetch("LAN:ErrorUnknown"), chatSystemColor, -1, -1);
-			}
+			const char *why = ret == RET_GAME_EXISTS ? "LAN:ErrorGameExists" : ret == RET_BUSY ? "LAN:ErrorBusy" : "LAN:ErrorUnknown";
+			OnChat( UnicodeString( u"SYSTEM" ), m_localIP, TheGameText->fetch( why ), LANCHAT_SYSTEM );
 		}
 	}
 
@@ -904,7 +904,7 @@ void LANAPI::OnGameCreate( ReturnType ret )
 
 void LANAPI::OnPlayerList( LANPlayer *playerList )
 {
-	if (m_inLobby)
+	if (m_inLobby && listboxPlayers)
 	{
 		
 		UnsignedInt selectedIP = 0;
@@ -945,6 +945,21 @@ void LANAPI::OnInActive(UnsignedInt IP) {
 
 void LANAPI::OnChat( UnicodeString player, UnsignedInt ip, UnicodeString message, ChatType format )
 {
+	// the offline shell's page keeps its own chat; the score screen's is a list
+	if (m_currentGame == NULL || !m_currentGame->isGameInProgress())
+	{
+		if (format == LANAPIInterface::LANCHAT_NORMAL)
+			onlineChatSaidOnLan( ip, player, message );
+		else if (format == LANAPIInterface::LANCHAT_SYSTEM)
+			onlineChatHappened( onlineChatOnLan(), message );
+		else
+		{
+			UnicodeString deed;
+			deed.format( u"%s %s", player.str(), message.str() );
+			onlineChatHappened( onlineChatOnLan(), deed );
+		}
+		return;
+	}
 	GameWindow *chatWindow = NULL;
 
 	if (m_inLobby)
@@ -954,10 +969,6 @@ void LANAPI::OnChat( UnicodeString player, UnsignedInt ip, UnicodeString message
 	else if( m_currentGame && m_currentGame->isGameInProgress() && TheShell->isShellActive())
 	{
 		chatWindow = listboxChatWindowScoreScreen;
-	}
-	else if( m_currentGame && !m_currentGame->isGameInProgress())
-	{
-		chatWindow = listboxChatWindowLanGame;	
 	}
 	if (chatWindow == NULL)
 		return;

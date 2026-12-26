@@ -24,6 +24,7 @@
 #include "PosixD3D9Caps.h"
 #include "SdlCreationLog.h"
 #include "Platform/EngineShaderName.h"
+#include "Platform/RendererBackend.h"
 #include "Platform/RendererName.h"
 #include "PosixImageOps.h"
 #include "PosixResources9.h"
@@ -58,9 +59,6 @@ extern "C" void AndroidStartupStage(const char *stage, const char *result, const
 #define PD9_ERR(...) fprintf(stderr, __VA_ARGS__)
 #define PD9_STAGE(stage, result, detail) fprintf(stderr, "STARTUP stage=%s result=%s %s\n", stage, result, detail)
 #endif
-
-// The HUD's renderer name, set when the GPU frame is made (below, with PosixRenderer_Name).
-static void Set_Renderer_Name(const char *driver);
 
 //-------------------------------------------------------------------------------------------------
 // Shaders and vertex declarations: held as given.  A3 translates them at the draw.
@@ -272,7 +270,6 @@ RenderResult PosixDevice9::Create_Gpu_Frame(bool offscreen)
 		Gpu = NULL;
 		return D3DERR_NOTAVAILABLE;
 	}
-	Set_Renderer_Name(SDL_GetGPUDeviceDriver(Gpu->Device()));
 	Programs = new SdlProgramCache(Gpu->Device());
 	Pipelines = new SdlPipelineCache(Gpu->Device());
 	Pipelines->Describe_Shader = [this](const SDL_GPUShader *shader) { return Programs->Key_Of(shader); };
@@ -369,6 +366,11 @@ const char16_t *PosixRenderer_Name(void)
 	return RendererName;
 }
 
+RendererBackend PosixRenderer_Backend(void)
+{
+	return RENDERER_BACKEND_SDL_GPU;
+}
+
 // "Metal arm64", "Vulkan x64": the SDL3 GPU driver's name, capitalised as its API spells it, and the
 // architecture as Windows' "DX11 x64" carries its own.
 static void Set_Renderer_Name(const char *driver)
@@ -443,9 +445,14 @@ RenderResult PosixDevice9::Gpu_Download_Front(IDirect3DSurface9 *dest)
 	if (Gpu == NULL || dest == NULL) {
 		return D3DERR_INVALIDCALL;
 	}
+	// The front buffer is the picture the last Present showed, and the back buffer still holds it
+	// until the next frame's first draw.  A copy of the whole frame kept for this query alone cost a
+	// read and a write of the frame at every Present (12.7 MB each at 2640x1200), and nothing on this
+	// platform asks for it: D3D9's only caller, WW3D::Make_Screen_Shot, is Windows-only, and the
+	// port's own screenshot path reads the back buffer.
 	std::vector<uint8_t> presented;
 	const unsigned int width = Gpu->Width(), height = Gpu->Height();
-	if (!Gpu->Read_Back(Gpu->Front_Copy(), width, height, presented)) {
+	if (!Gpu->Read_Back(Gpu->Back_Buffer(), width, height, presented)) {
 		return D3DERR_DRIVERINTERNALERROR;
 	}
 	// Windowed, D3D9's front buffer is the display's size and the window is a part of it.  The presented

@@ -39,6 +39,7 @@ public final class StorageTests {
         gameFolderPaths();
         sharedInstallLayouts();
         launchArguments();
+        cameraLimits();
         onlineAccountFile();
         displayResolution();
         storagePreflight();
@@ -279,6 +280,34 @@ public final class StorageTests {
         check("the shared cases file holds the whole contract", cases == 18, cases);
     }
 
+    // --- The camera rows' ladders ---------------------------------------------------------
+
+    private static void cameraLimits() {
+        section("CameraLimits: the two ladders the camera rows offer");
+
+        check("a missing value is the game's own range",
+                CameraLimits.normaliseZoomOut(0) == CameraLimits.DEFAULT
+                        && CameraLimits.normaliseZoomOut(CameraLimits.DEFAULT) == CameraLimits.DEFAULT,
+                Integer.toString(CameraLimits.normaliseZoomOut(0)));
+        check("a value below the game's own range cannot shrink a map's framing",
+                CameraLimits.normaliseZoomOut(10) == CameraLimits.ZOOM_OUT_MIN,
+                Integer.toString(CameraLimits.normaliseZoomOut(10)));
+        check("a value above the ladder stops at its top",
+                CameraLimits.normaliseZoomOut(900) == CameraLimits.ZOOM_OUT_MAX
+                        && CameraLimits.normaliseZoomIn(900) == CameraLimits.ZOOM_IN_MAX, "");
+        check("values snap to the 25% steps",
+                CameraLimits.normaliseZoomOut(137) == 125 && CameraLimits.normaliseZoomOut(288) == 300, "");
+        check("the zoom-in ladder reaches closer than the game's own range",
+                CameraLimits.ZOOM_IN_MIN < CameraLimits.DEFAULT
+                        && CameraLimits.normaliseZoomIn(200) == 200, "");
+        check("a row's steps count fits its range",
+                CameraLimits.steps(CameraLimits.ZOOM_OUT_MIN, CameraLimits.ZOOM_OUT_MAX) == 8
+                        && CameraLimits.steps(CameraLimits.ZOOM_IN_MIN, CameraLimits.ZOOM_IN_MAX) == 10, "");
+        check("100% is recognised as the game's own, so no switch is passed",
+                CameraLimits.isDefault(CameraLimits.DEFAULT)
+                        && !CameraLimits.isDefault(CameraLimits.ZOOM_OUT_MAX), "");
+    }
+
     // --- The arguments the launcher hands the engine --------------------------------------
 
     private static void launchArguments() {
@@ -347,6 +376,67 @@ public final class StorageTests {
         check("a developer's own -yres wins over Automatic too",
                 Arrays.toString(overriddenAuto).equals("[-yres, 600, -root, /games/Zero Hour]"),
                 Arrays.toString(overriddenAuto));
+
+        // The camera rows: percentages of the game's own range.  100% is the game's own range and is
+        // passed as no switch at all, which is why the exact-equality checks above - written before
+        // these rows existed - still hold for a player who never opens them.
+        String[] cameraDefault = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT);
+        check("camera rows at 100% add no switch",
+                Arrays.toString(cameraDefault).equals(Arrays.toString(automatic)),
+                Arrays.toString(cameraDefault));
+
+        String[] camera = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto", 150, 200);
+        check("the camera rows follow the render size as -cameraZoomOut/-cameraZoomIn",
+                Arrays.toString(camera).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto, "
+                        + "-cameraZoomOut, 150, -cameraZoomIn, 200]"),
+                Arrays.toString(camera));
+
+        String[] cameraOneRow = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto", 300, 100);
+        check("a row left at 100% is left out on its own",
+                Arrays.toString(cameraOneRow).equals("[-root, /games/Zero Hour, -xres, auto, "
+                        + "-yres, auto, -cameraZoomOut, 300]"),
+                Arrays.toString(cameraOneRow));
+
+        String[] cameraDeveloper = LaunchArguments.forEngine("-cameraZoomOut 200", "/games/Zero Hour",
+                null, "auto", 150, 100);
+        check("a developer's own -cameraZoomOut wins over the row",
+                Collections.frequency(Arrays.asList(cameraDeveloper), "-cameraZoomOut") == 1
+                        && Arrays.asList(cameraDeveloper).get(1).equals("200"),
+                Arrays.toString(cameraDeveloper));
+
+        String[] cameraClamped = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto", 900, 1);
+        check("a percentage outside the ladder is clamped into it",
+                Arrays.toString(cameraClamped).equals("[-root, /games/Zero Hour, -xres, auto, "
+                        + "-yres, auto, -cameraZoomOut, 300, -cameraZoomIn, 50]"),
+                Arrays.toString(cameraClamped));
+
+        // The Home page's two checkboxes: bare switches that follow the camera, each only when on.
+        String[] switches = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT, true, true);
+        check("the Home page switches follow the camera as -quickstart -nologo",
+                Arrays.toString(switches).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto, "
+                        + "-quickstart, -nologo]"),
+                Arrays.toString(switches));
+
+        String[] quickOnly = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT, true, false);
+        check("Quick start alone adds only -quickstart",
+                Arrays.toString(quickOnly).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto, "
+                        + "-quickstart]"),
+                Arrays.toString(quickOnly));
+
+        String[] bothOff = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT, false, false);
+        check("both checkboxes off leave the command line unchanged",
+                Arrays.toString(bothOff).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto]"),
+                Arrays.toString(bothOff));
+
+        String[] developerSwitch = LaunchArguments.forEngine("-quickstart", "/games/Zero Hour", null,
+                "auto", CameraLimits.DEFAULT, CameraLimits.DEFAULT, true, false);
+        check("a developer's own -quickstart wins over the checkbox",
+                Collections.frequency(Arrays.asList(developerSwitch), "-quickstart") == 1,
+                Arrays.toString(developerSwitch));
 
         // The Online page's start: the engine dials this address and opens its own login screen, so
         // the two switches are what make the online screens reach a service at all.

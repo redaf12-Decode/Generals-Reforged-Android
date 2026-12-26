@@ -28,7 +28,6 @@
 #include "PreRTS.h"	// This must go first in EVERY cpp file int the GameEngine
 
 #include "Common/ControlServer.h"
-#include "Common/DeviceInsets.h"
 #include "Common/Energy.h"
 #include "Common/GameEngine.h"
 #include "Common/GameState.h"
@@ -39,8 +38,8 @@
 #include "Common/Player.h"
 #include "Common/PlayerList.h"
 #include "Common/NameKeyGenerator.h"
+#include "Common/RandomValue.h"
 #include "Common/ThingTemplate.h"
-#include "GameClient/AirliftPanel.h"
 #include "GameClient/ControlBar.h"
 #include "GameClient/Display.h"
 #include "GameClient/DisplayString.h"
@@ -59,7 +58,6 @@
 #include "GameClient/KeyDefs.h"
 #include "GameClient/DirectStrikeHud.h"
 #include "GameClient/Shell.h"
-#include "GameClient/TouchControls.h"
 #include "GameClient/View.h"
 #include "GameClient/WindowLayout.h"
 #include "GameClient/MetaEvent.h"
@@ -73,8 +71,9 @@
 #include "GameLogic/TerrainLogic.h"
 #include "GameLogic/VictoryConditions.h"
 #include "GameNetwork/GameInfo.h"		// MAX_SLOTS, for the skirmish command's player count
+#include "GameNetwork/GameSpy/ThreadUtils.h"
+#include "GameNetwork/Online/OnlineControl.h"
 #include "GameNetwork/Online/OnlineQueues.h"
-#include "Lib/Clock.h"
 
 #include <vector>
 
@@ -315,6 +314,7 @@ struct PendingCommand
 	AsciiString line;
 	Bool replyWhenRun;
 	std::vector<GameMessage *> messages;	///< cmd's: put on TheCommandList on that frame, owned until then
+	UnsignedInt practiceSeed = 0;					///< rlreset's: the episode to start over with, 0 for every other command
 };
 
 /// the verb a reply-when-run order answers as, or NULL for a world command that answers "queued"
@@ -346,6 +346,8 @@ static const Int STEP_MAX_FRAMES = 300;
 static const Int OBJECTS_MAX = 100000;
 static UnsignedInt theSaveAtFrame = 0;		///< saveat: the first poll at or past this frame saves, 0 for none
 static AsciiString theSaveAtName;
+static Int theAgentPort = 0;							///< the console's agent on: the port it answers on, 0 while closed
+static AsciiString theAgentAccount;				///< whose sign-in opened it
 static Bool theNetAgainPending = FALSE;	///< netagain: clear this -netgame match, then start the next one
 static Bool theNetAgainCleared = FALSE;	///< and the clear has been posted
 
@@ -841,6 +843,12 @@ static Int revealedPercent( const Player *player )
 	return seen * 100 / (STATUS_SHROUD_SAMPLES_PER_SIDE * STATUS_SHROUD_SAMPLES_PER_SIDE);
 }
 
+/// the console opened the socket, not -control: the agent's verbs and the local player's seat alone
+static Bool isAgentSocket( void )
+{
+	return theAgentPort > 0 && TheGlobalData->m_controlPort <= 0;
+}
+
 /** frame number, whether a match is running, and what each player owns, with enough of each
 	player's state that every console cheat can be seen to have landed: tools/cheat_check.py. */
 /* A network match a lobby started, LAN or online.  This machine plays one seat of it, so a world command
@@ -853,30 +861,57 @@ static Bool isGuardedMatch( void )
 {
 	if (!TheGameLogic)
 		return FALSE;
+	if (isAgentSocket())
+		return TRUE;
 	if (TheGameLogic->isInSkirmishGame() && OnlineIsAIMatchLive())
 		return TRUE;
 	return TheGameLogic->isInMultiplayerGame() && !TheGlobalData->m_netGameStarted && !OnlineIsTestServer();
 }
 
+/// the match's chat from line `from` on, as chat log answers it; the match keeps its last lines and numbers them all
+static std::string chatLogMembers( Int from )
+{
+	const Int total = InGameChat_logTotal();
+	std::string lines;
+	for (Int number = max( from, 0 ); number < total; ++number)
+	{
+		UnicodeString text;
+		Color color;
+		if (!InGameChat_logLine( number, text, color ))
+			continue;
+		if (!lines.empty())
+			lines += ",";
+		ControlServer_appendJson( lines, text );
+	}
+	return "\"total\":" + std::to_string( total ) + ",\"lines\":[" + lines + "]";
+}
+
 /* The seat cmd and observe may speak for.  An offline skirmish is the socket's own, every seat of it.  A
 	 LAN match (the lobby's, a relayed one or -netgame's) is several machines, each one player's: only the
 	 local player's seat, which this machine drives anyway.  An online match, a Play vs AI match and a replay
-	 are nobody's to drive or read from here, though a replay's seats may be read.  NULL when the seat is
-	 allowed, else why not. */
+	 are nobody's to drive or read from here, though a replay's seats may be read.  The console's agent on
+	 lets the local player's seat of an online match in, when OnlineAgent_matchRefusal has nothing against
+	 it.  NULL when the seat is allowed, else why not. */
 static const char *seatRefusal( Int slot, Bool orders )
 {
 	if (TheGameLogic->isInReplayGame())
 		return orders ? "a replay plays its recording: no seat takes orders" : NULL;
-	if (TheGameLogic->isInInternetGame() || (TheGameLogic->isInSkirmishGame() && OnlineIsAIMatchLive()))
-		return "online matches are closed to the socket; a LAN match or an offline skirmish only";
-	if (TheGameLogic->isInLanGame() || TheNetwork != NULL)
+	const Bool isOnline = TheGameLogic->isInInternetGame() || (TheGameLogic->isInSkirmishGame() && OnlineIsAIMatchLive());
+	if (isOnline && theAgentPort <= 0)
+		return "online matches are closed to the socket until the console says agent on";
+	if (isOnline || isAgentSocket())
+	{
+		if (const char *refused = OnlineAgent_matchRefusal())
+			return refused;
+	}
+	if (isOnline || isAgentSocket() || TheGameLogic->isInLanGame() || TheNetwork != NULL)
 	{
 		const Player *local = ThePlayerList->getLocalPlayer();
 		// shared seats (co-op, Captain) share one Player, so this machine's seat is its own slot, not the Player's
 		const Int localSlot = TheGameLogic->isSharedSeatGame() && TheGameInfo ? TheGameInfo->getLocalSlotNum()
 			: (local ? ThePlayerList->getSlotIndex( local->getPlayerIndex() ) : -1);
 		if (local == NULL || local->isPlayerObserver() || localSlot != slot)
-			return "a LAN match answers only for the local player's own seat";
+			return "this match answers only for the local player's own seat";
 	}
 	return NULL;
 }
@@ -887,7 +922,7 @@ static void replyStatus( void )
 	const Bool ownSeatOnly = isGuardedMatch();
 
 	std::vector<char> reply;
-	char piece[ 512 ];
+	char piece[ 1024 ];
 
 	// which front-end screen is up, so a script driving the menus can tell where its clicks landed
 	WindowLayout *screen = TheShell ? TheShell->top() : NULL;
@@ -898,14 +933,22 @@ static void replyStatus( void )
 		TheTacticalView->getPosition( &camera );
 	// and which way it faces, in degrees, so a script can tell a free turn from a 45 degree step
 	const Real heading = TheTacticalView ? TheTacticalView->getAngle() * (180.0f / PI) : 0.0f;
+	// and how high over the ground it stands, so a script can tell a zoom
+	const Real height = TheTacticalView ? TheTacticalView->getHeightAboveGround() : 0.0f;
+	// what the first selected drawable is, so a script can tell which unit a key picked
+	const DrawableList *selection = TheInGameUI ? TheInGameUI->getAllSelectedDrawables() : NULL;
+	const Drawable *first = selection && !selection->empty() ? selection->front() : NULL;
+	const Object *firstObject = first ? first->getObject() : NULL;
 	// how many drawables are selected, so a script can tell whether a click on the world reached it
-	sprintf( piece, "{\"ok\":true,\"frame\":%d,\"inGame\":%s,\"screen\":\"%s\",\"options\":%s,\"camera\":[%.1f,%.1f],\"heading\":%.2f,\"selected\":%d,\"players\":[",
+	sprintf( piece, "{\"ok\":true,\"frame\":%d,\"inGame\":%s,\"screen\":\"%s\",\"options\":%s,\"camera\":[%.1f,%.1f],\"heading\":%.2f,\"height\":%.1f,\"selected\":%d,"
+					 "\"selectedTemplate\":\"%s\",\"players\":[",
 					 TheGameLogic ? (Int)TheGameLogic->getFrame() : 0,
 					 inGame ? "true" : "false",
 					 screen ? screen->getFilename().str() : "",
 					 options && !options->isHidden() ? "true" : "false",
-					 camera.x, camera.y, heading,
-					 TheInGameUI ? TheInGameUI->getSelectCount() : 0 );
+					 camera.x, camera.y, heading, height,
+					 TheInGameUI ? TheInGameUI->getSelectCount() : 0,
+					 firstObject ? firstObject->getTemplate()->getName().str() : "" );
 	for( const char *at = piece; *at; ++at )
 		reply.push_back( *at );
 
@@ -1000,7 +1043,7 @@ static void appendJsonChar( std::string &out, UnsignedInt c )
 		out += (char)c;
 }
 
-static void appendJsonString( std::string &out, const char *text )
+void ControlServer_appendJson( std::string &out, const char *text )
 {
 	out += '"';
 	for( const unsigned char *at = (const unsigned char *)text; at && *at; ++at )
@@ -1008,7 +1051,7 @@ static void appendJsonString( std::string &out, const char *text )
 	out += '"';
 }
 
-static void appendJsonString( std::string &out, const UnicodeString &text )
+void ControlServer_appendJson( std::string &out, const UnicodeString &text )
 {
 	out += '"';
 	for( const WideChar *at = text.str(); at && *at; ++at )
@@ -1072,9 +1115,9 @@ static void appendUiState( std::string &out )
 						TheDisplay ? (Int)TheDisplay->getWidth() : 0, TheDisplay ? (Int)TheDisplay->getHeight() : 0,
 						TheShell && !TheShell->isAnimFinished() ? 1 : 0, TheShell ? TheShell->getScreenCount() : 0 );
 	out += piece;
-	appendJsonString( out, screen ? screen->getFilename().str() : "" );
+	ControlServer_appendJson( out, screen ? screen->getFilename().str() : "" );
 	out += ",\"modal\":";
-	appendJsonString( out, uiWindowName( TheWindowManager->winGetModalWindow() ) );
+	ControlServer_appendJson( out, uiWindowName( TheWindowManager->winGetModalWindow() ) );
 	/* the lone window outlives its list: a pick hides the list (HideListBox) and the pointer is let go only
 		 by the next release elsewhere, as in retail, so an open drop-down is a lone combo box whose list shows */
 	GameWindow *lone = TheWindowManager->winGetLoneWindow();
@@ -1085,13 +1128,13 @@ static void appendUiState( std::string &out )
 			lone = NULL;
 	}
 	out += ",\"lone\":";
-	appendJsonString( out, uiWindowName( lone ) );
+	ControlServer_appendJson( out, uiWindowName( lone ) );
 	out += ",\"captor\":";
-	appendJsonString( out, uiWindowName( TheWindowManager->winGetCapture() ) );
+	ControlServer_appendJson( out, uiWindowName( TheWindowManager->winGetCapture() ) );
 	out += ",\"grab\":";
-	appendJsonString( out, uiWindowName( TheWindowManager->winGetGrabWindow() ) );
+	ControlServer_appendJson( out, uiWindowName( TheWindowManager->winGetGrabWindow() ) );
 	out += ",\"focus\":";
-	appendJsonString( out, uiWindowName( TheWindowManager->winGetFocus() ) );
+	ControlServer_appendJson( out, uiWindowName( TheWindowManager->winGetFocus() ) );
 }
 
 /** One visible window and then its visible children, front first as the hit test asks them: index,
@@ -1115,7 +1158,7 @@ static void describeUiWindow( std::string &out, GameWindow *window, Int parent, 
 						BitTest( window->winGetStatus(), WIN_STATUS_NO_INPUT ) ? 1 : 0,
 						window->winGetInputFunc() != TheWindowManager->getDefaultInput() ? 1 : 0 );
 	out += piece;
-	appendJsonString( out, uiWindowName( window ) );
+	ControlServer_appendJson( out, uiWindowName( window ) );
 
 	// an entry keeps what was typed in its own string, not in the window's text
 	const UnicodeString text = BitTest( window->winGetStyle(), GWS_ENTRY_FIELD ) ? GadgetTextEntryGetText( window ) : window->winGetText();
@@ -1125,7 +1168,7 @@ static void describeUiWindow( std::string &out, GameWindow *window, Int parent, 
 		uiMeasureText( window, text, 0, &lineW, &lineH );
 		uiMeasureText( window, text, w, &wrapW, &wrapH );
 		out += ",\"tx\":";
-		appendJsonString( out, text );
+		ControlServer_appendJson( out, text );
 		snprintf( piece, sizeof( piece ), ",\"tw\":%d,\"th\":%d,\"wh\":%d", lineW, lineH, wrapH );
 		out += piece;
 	}
@@ -1229,13 +1272,13 @@ static void appendUiHit( std::string &out, Int x, Int y )
 	snprintf( piece, sizeof( piece ), "{\"x\":%d,\"y\":%d,\"hit\":", x, y );
 	out += piece;
 	GameWindow *window = uiInputTarget( x, y );
-	appendJsonString( out, uiWindowName( window ) );
+	ControlServer_appendJson( out, uiWindowName( window ) );
 	out += ",\"chain\":[";
 	for( GameWindow *at = window; at; at = at->winGetParent() )
 	{
 		if (at != window)
 			out += ',';
-		appendJsonString( out, uiWindowName( at ) );
+		ControlServer_appendJson( out, uiWindowName( at ) );
 	}
 	out += "]}";
 }
@@ -1481,7 +1524,7 @@ static Bool handleUiCommand( const AsciiString &command )
 		snprintf( piece, sizeof( piece ), "\"x\":%d,\"y\":%d,\"shown\":%s,\"tx\":", left + (firstColumn < w ? firstColumn : w) / 2, top + (rowTop + rowBottom) / 2,
 							rowTop >= 0 && rowBottom <= list->displayHeight ? "true" : "false" );
 		std::string members( piece );
-		appendJsonString( members, GadgetListBoxGetText( window, row, 0 ) );
+		ControlServer_appendJson( members, GadgetListBoxGetText( window, row, 0 ) );
 		replyMembers( TRUE, "uirow", members.c_str() );
 		return TRUE;
 	}
@@ -1509,7 +1552,7 @@ static Bool handleUiCommand( const AsciiString &command )
 			TheWindowManager->winSendInputMsg( focus, GWM_IME_CHAR, (WindowMsgData)( c > 0xFFFF ? 0xFFFD : c ), 0 );
 		}
 		std::string members( "\"to\":" );
-		appendJsonString( members, uiWindowName( focus ) );
+		ControlServer_appendJson( members, uiWindowName( focus ) );
 		char piece[ 32 ];
 		snprintf( piece, sizeof( piece ), ",\"typed\":%d", typed );
 		members += piece;
@@ -1520,190 +1563,74 @@ static Bool handleUiCommand( const AsciiString &command )
 	return FALSE;
 }
 
-/* The drill's fingers, for touch down|move|up|hold: what a phone's fingers do, on any build.  The first
-	 finger down while no finger is the mouse becomes the mouse, SdlInput's rule (SDL's touch-as-mouse): its
-	 press, drag and lift go down the message stream as the mouse's left button, so it taps a menu's key and
-	 reaches the touch controls through TouchControlsTranslator as TOUCH_POINTER_MOUSE.  Every other finger
-	 goes to TouchControls_pointer* straight, as SDL's other fingers do, which is how one thumb holds the
-	 stick while the other works the arc.  Client only: the controls send their orders as messages. */
-struct DrillFinger
-{
-	Bool down;
-	Int id;									///< the script's number for it
-	ICoord2D at;						///< where it is, in game pixels
-	Bool timed;							///< a hold lets it go at releaseAt (Clock_Milliseconds)
-	UnsignedInt releaseAt;
-};
-static const Int DRILL_FINGERS = 10;
-static DrillFinger theDrillFingers[ DRILL_FINGERS ];
-static Bool theDrillMouseDown = FALSE;	///< a drill finger is the mouse
-static Int theDrillMouseFinger = 0;			///< which, while theDrillMouseDown
+/* rlreset's ground: the two-seat practice maps reinforcement_learning/supply_arena.py makes, which hold a
+	 Command Center a seat and nothing a training episode cannot spawn again. */
+static const Int PRACTICE_MAPS = 17;
+static const Int PRACTICE_SEATS = 2;
+static const UnsignedInt PRACTICE_CASH = 10000;
+static const char *const PRACTICE_BASE = "AmericaCommandCenter";
 
-static DrillFinger *drillFinger( Int id )
+static Bool isPracticeMap( const AsciiString &map )
 {
-	for (Int i = 0; i < DRILL_FINGERS; ++i)
+	for (Int index = 0; index < PRACTICE_MAPS; ++index)
 	{
-		if (theDrillFingers[ i ].down && theDrillFingers[ i ].id == id)
-			return &theDrillFingers[ i ];
-	}
-	return NULL;
-}
-
-static Bool isDrillMouse( const DrillFinger &finger )
-{
-	return theDrillMouseDown && theDrillMouseFinger == finger.id;
-}
-
-Bool ControlServer_drillMouseDown( void )
-{
-	return theDrillMouseDown;
-}
-
-/// puts a finger down; answers whether it is the mouse, and for another finger whether a control took it
-static Bool drillDown( DrillFinger &finger, Int id, Int x, Int y, Bool *taken )
-{
-	finger.down = TRUE;
-	finger.id = id;
-	finger.at.x = x;
-	finger.at.y = y;
-	finger.timed = FALSE;
-	finger.releaseAt = 0;
-	*taken = FALSE;
-	if (theDrillMouseDown)
-	{
-		*taken = TouchControls_pointerDown( id, x, y );
-		return FALSE;
-	}
-	theDrillMouseDown = TRUE;
-	theDrillMouseFinger = id;
-	if (TheMouse)
-		TheMouse->setPosition( x, y );	// the mouse's own position each pass is the finger's, not the cursor's
-	appendUiMouseButton( GameMessage::MSG_RAW_MOUSE_POSITION, x, y, FALSE );
-	appendUiMouseButton( GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN, x, y, TRUE );
-	return TRUE;
-}
-
-static void drillMove( DrillFinger &finger, Int x, Int y )
-{
-	if (isDrillMouse( finger ))
-	{
-		if (TheMouse)
-			TheMouse->setPosition( x, y );
-		ICoord2D now, delta;
-		now.x = x;
-		now.y = y;
-		delta.x = x - finger.at.x;
-		delta.y = y - finger.at.y;
-		GameMessage *drag = TheMessageStream->appendMessage( GameMessage::MSG_RAW_MOUSE_LEFT_DRAG );
-		drag->appendPixelArgument( now );
-		drag->appendPixelArgument( delta );
-		drag->appendIntegerArgument( KEY_STATE_NONE );
-	}
-	else
-		TouchControls_pointerMove( finger.id, x, y );
-	finger.at.x = x;
-	finger.at.y = y;
-}
-
-static void drillUp( DrillFinger &finger )
-{
-	if (isDrillMouse( finger ))
-	{
-		if (TheMouse)
-			TheMouse->setPosition( finger.at.x, finger.at.y );
-		appendUiMouseButton( GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP, finger.at.x, finger.at.y, TRUE );
-		theDrillMouseDown = FALSE;
-	}
-	else
-		TouchControls_pointerUp( finger.id, finger.at.x, finger.at.y );
-	finger.down = FALSE;
-}
-
-/// lets go the holds that are due, once a pass from ControlServer_poll
-static void releaseDrillHolds( void )
-{
-	const UnsignedInt now = Clock_Milliseconds();
-	for (Int i = 0; i < DRILL_FINGERS; ++i)
-	{
-		DrillFinger &finger = theDrillFingers[ i ];
-		if (finger.down && finger.timed && (Int)( now - finger.releaseAt ) >= 0)
-			drillUp( finger );
-	}
-}
-
-/* touch down <id> <x> <y> | touch move <id> <x> <y> | touch up <id> [<x> <y>] | touch hold <id> <x> <y> <ms>
-	 A finger by the script's number (0 or more) at game pixels.  up lifts where it is, or moves there
-	 first; hold puts it down and lifts it <ms> later without holding the socket, so other fingers keep
-	 moving meanwhile (a tap is a short hold, a radial's open is a long one).  The reply says whether the
-	 finger is the mouse ("mouse":true) or, for another finger, whether a touch control took it. */
-static Bool handleTouchCommand( const AsciiString &command )
-{
-	const char *line = command.str();
-	if (strncmp( line, "touch ", 6 ) != 0)
-		return FALSE;
-
-	char verb[ 8 ] = "";
-	Int id = 0, x = 0, y = 0, ms = 0;
-	const Int read = sscanf( line + 6, "%7s %d %d %d %d", verb, &id, &x, &y, &ms );
-	const Bool isDown = strcmp( verb, "down" ) == 0;
-	const Bool isMove = strcmp( verb, "move" ) == 0;
-	const Bool isUp = strcmp( verb, "up" ) == 0;
-	const Bool isHold = strcmp( verb, "hold" ) == 0;
-	const Bool shaped = ( ( isDown || isMove ) && read == 4 ) || ( isUp && ( read == 2 || read == 4 ) )
-		|| ( isHold && read == 5 && ms >= 0 );
-	if (!shaped || id < 0 || TheMessageStream == NULL)
-	{
-		replyError( "touch down|move <id> <x> <y>, touch up <id> [<x> <y>], touch hold <id> <x> <y> <ms>; id 0 or more" );
-		return TRUE;
-	}
-
-	DrillFinger *finger = drillFinger( id );
-	char members[ 96 ];
-	if (isDown || isHold)
-	{
-		if (finger != NULL)
-		{
-			replyError( "that finger is down already" );
+		AsciiString practice;
+		practice.format( "Maps\\RLPractice02_%d\\RLPractice02_%d.map", index, index );
+		if (map.compareNoCase( practice.str() ) == 0)
 			return TRUE;
-		}
-		for (Int i = 0; i < DRILL_FINGERS && finger == NULL; ++i)
+	}
+	return FALSE;
+}
+
+/// a headless offline skirmish in lockstep on a practice map, both Command Centers standing
+static Bool isPracticeReady( void )
+{
+	if (!isMatchRunning() || !TheGlobalData->m_headless || !theLockstep || TheNetwork != NULL
+			|| !TheGameLogic->isInSkirmishGame() || TheGameLogic->isInReplayGame() || isGuardedMatch()
+			|| !isPracticeMap( TheGlobalData->m_mapName ))
+		return FALSE;
+	Int bases = 0;
+	for (Object *object = TheGameLogic->getFirstObject(); object; object = object->getNextObject())
+		if (!object->isEffectivelyDead() && object->getTemplate()->getName() == PRACTICE_BASE)
+			++bases;
+	return bases == PRACTICE_SEATS;
+}
+
+/** The practice map as its match began, without loading it again.  Destruction at the frame's end gives back
+	* footprints, power and docks; the Command Centers stay, or the victory check would end the match. */
+static void startPracticeOver( UnsignedInt seed )
+{
+	for (Object *object = TheGameLogic->getFirstObject(); object; object = object->getNextObject())
+	{
+		if (object->isDestroyed())
+			continue;
+		if (object->getTemplate()->getName() == PRACTICE_BASE)
 		{
-			if (!theDrillFingers[ i ].down)
-				finger = &theDrillFingers[ i ];
+			Money *cash = object->getControllingPlayer()->getMoney();
+			cash->init();
+			cash->deposit( PRACTICE_CASH, FALSE );
 		}
-		if (finger == NULL)
-		{
-			replyError( "ten fingers are down" );
-			return TRUE;
-		}
-		Bool taken = FALSE;
-		const Bool mouse = drillDown( *finger, id, x, y, &taken );
-		if (isHold)
-		{
-			finger->timed = TRUE;
-			finger->releaseAt = Clock_Milliseconds() + (UnsignedInt)ms;
-		}
-		// a direct finger's take is known now; the mouse's only once the stream carries its press
-		if (mouse)
-			snprintf( members, sizeof( members ), "\"finger\":%d,\"mouse\":true", id );
 		else
-			snprintf( members, sizeof( members ), "\"finger\":%d,\"mouse\":false,\"taken\":%s", id, taken ? "true" : "false" );
-		replyOk( members );
-		return TRUE;
+			TheGameLogic->destroyObject( object );
 	}
+	SeedGameLogicRandom( seed );
+}
 
-	if (finger == NULL)
+/// rlreset <seed>: a positive seed of at most nine digits, between two steps
+static void handlePracticeReset( const char *digits )
+{
+	const size_t length = strlen( digits );
+	const Bool isSeed = length > 0 && length <= 9 && strspn( digits, "0123456789" ) == length && atoi( digits ) > 0;
+	if (!isSeed || !isPracticeReady() || theStepPending || !thePendingCommands.empty() || !theHeldCommands.empty())
 	{
-		replyError( "that finger is not down" );
-		return TRUE;
+		replyError( "rlreset needs a positive seed and idle offline practice lockstep" );
+		return;
 	}
-	if (isMove || read == 4)
-		drillMove( *finger, x, y );
-	if (isUp)
-		drillUp( *finger );
-	snprintf( members, sizeof( members ), "\"finger\":%d", id );
-	replyOk( members );
-	return TRUE;
+	PendingCommand pending;
+	pending.replyWhenRun = FALSE;
+	pending.practiceSeed = atoi( digits );
+	thePendingCommands.push_back( pending );
+	replyOk( "\"queued\":true" );
 }
 
 /** Everything that changes the world is queued; see the header for why. */
@@ -1711,6 +1638,18 @@ static void handleCommand( const AsciiString &command )
 {
 	if (command.isEmpty())
 		return;
+
+	if (isAgentSocket() && !ControlServer_isAgentVerb( command.str() ))
+	{
+		replyError( "the agent answers ping, format, mapinfo, observe, buildspot, cmd, chat and online; -control has the rest" );
+		return;
+	}
+
+	if (strncmp( command.str(), "rlreset ", 8 ) == 0)
+	{
+		handlePracticeReset( command.str() + 8 );
+		return;
+	}
 
 	if (command == "ping")
 	{
@@ -1724,33 +1663,37 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
-	/* insets <left> <top> <right> <bottom>: a phone's safe area margins in game pixels on a desktop run,
-		 where TheDeviceInsets stays zero, so a -touch screen can be looked at as a phone lays it out.
-		 Screens laid out once take it when they are next opened. */
-	if (strncmp( command.str(), "insets ", 7 ) == 0)
+	/* ground <x> <y>: the terrain under that screen pixel in world units, so a drill can stand a unit a
+		 given distance off a pixel as the screen measures it */
+	if (strncmp( command.str(), "ground ", 7 ) == 0)
 	{
-		Int l = 0, t = 0, r = 0, b = 0;
-		if (sscanf( command.str() + 7, "%d %d %d %d", &l, &t, &r, &b ) != 4 || l < 0 || t < 0 || r < 0 || b < 0)
+		ICoord2D pixel = { 0, 0 };
+		Coord3D world = { 0.0f, 0.0f, 0.0f };
+		if (sscanf( command.str() + 7, "%d %d", &pixel.x, &pixel.y ) != 2 || TheTacticalView == NULL
+			|| !TheTacticalView->screenToTerrain( &pixel, &world ))
 		{
-			replyError( "insets <left> <top> <right> <bottom>, game pixels, none below 0" );
+			replyError( "ground <x> <y>: a screen pixel over the terrain, in a match" );
 			return;
 		}
-		DeviceInsets &insets = TheDeviceInsets();
-		insets.left = l;
-		insets.top = t;
-		insets.right = r;
-		insets.bottom = b;
-		replyOk( "\"insets\":true" );
+		char piece[ 96 ];
+		snprintf( piece, sizeof( piece ), "\"ground\":[%.1f,%.1f,%.1f]", world.x, world.y, world.z );
+		replyOk( piece );
 		return;
 	}
 
-	if (command == "screenshot")
+	// "screenshot lines" keeps the chat, the feed and the refusal on the shot
+	const Bool isKeepingLines = command == "screenshot lines";
+	if (command == "screenshot" || isKeepingLines)
 	{
 		if (TheDisplay == NULL)
 		{
 			replyError( "no display" );
 			return;
 		}
+		// a shot of the HUD with the message rows empty: the last shot's "Screen Captured" note and a command's own line
+		// ("Selected across map") stood over the top middle of every review still (review 23-2)
+		if (TheInGameUI != NULL && !isKeepingLines)
+			TheInGameUI->freeMessageResources();
 		TheDisplay->takeScreenShot();
 		replyOk( "\"screenshot\":\"requested\"" );
 		return;
@@ -1771,32 +1714,10 @@ static void handleCommand( const AsciiString &command )
 		 retail's; Ctrl+A is the beacon there).  Posted twice because one press takes the screen and the
 		 second, with nothing new left on it, takes the whole map.  Not a shell list's row: no window is
 		 named "all". */
-	/* airliftopen <x> <y> opens the airlift panel of the local player's first airlift power (Ally Aid)
-		 aimed at that world point, as the power's click on the ground does; airliftpanel says what the
-		 panel shows and where the centre of each of its buttons is on screen, for click.  Both are the
-		 client's own, so a picture can be taken of the panel; only OK reaches the logic, as a message. */
-	if (strncmp( command.str(), "airliftopen ", 12 ) == 0)
-	{
-		Coord3D at;
-		at.zero();
-		if (sscanf( command.str() + 12, "%f %f", &at.x, &at.y ) != 2 || TheTerrainLogic == NULL)
-		{
-			replyError( "airliftopen <x> <y>" );
-			return;
-		}
-		at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
-		if (AirliftPanel_openForLocalPlayer( &at ))
-			replyOk( "\"airlift\":\"open\"" );
-		else
-			replyError( "the local player has no airlift power" );
-		return;
-	}
-
 	/* aim <CommandButton> [<Object>]: what pressing that button does, on the local player's first object
 		 that owns its power (or, for a button with none, such as Command_Guard, the first unit that can
 		 move), of that template when one is named, selected first.  The cursor is then up and follows the
-		 pointer, so hover draws the ground marker and click fires it.  Read the way airliftopen reads; for
-		 recording the aims' programs (Tools/record-dx11-shaders.ps1 has no way to aim a power). */
+		 pointer, so hover draws the ground marker and click fires it.  For recording the aims' programs (Tools/record-dx11-shaders.ps1 has no way to aim a power). */
 	if (strncmp( command.str(), "aim ", 4 ) == 0)
 	{
 		char buttonName[ 128 ] = "", templateName[ 128 ] = "";
@@ -1831,15 +1752,6 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
-	if (command == "airliftpanel")
-	{
-		char members[ 3072 ];
-		AirliftPanel_describe( members, sizeof( members ) );
-		char reply[ 3200 ];
-		snprintf( reply, sizeof( reply ), "{\"ok\":true,%s}", members );
-		sendText( reply );
-		return;
-	}
 
 	/* lanehud <grid> <col> <row>: where the Direct Strike HUD has the local player's slot on screen and the
 		 chips it last raised over a plot unit, for a script that drags with the mouse (DirectStrikeHud_describe) */
@@ -1968,7 +1880,7 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
-	if (handleUiCommand( command ) || handleTouchCommand( command ))
+	if (handleUiCommand( command ))
 		return;
 
 	if (command == "select all")
@@ -2216,19 +2128,6 @@ static void handleCommand( const AsciiString &command )
 		strncpy( words, command.str() + 4, sizeof( words ) - 1 );
 		words[ sizeof( words ) - 1 ] = 0;
 
-		Int key = KEY_NONE;
-		const char *keyName = strtok( words, " " );
-		for( const LookupListRec *name = KeyNames; keyName && name->name; ++name )
-		{
-			if (strcmp( name->name, keyName ) == 0)
-				key = name->value;
-		}
-		if (key == KEY_NONE)
-		{
-			replyError( "key wants a KEY_ name from CommandMap.ini, e.g. key KEY_Z ALT" );
-			return;
-		}
-
 		/* A modifier is pressed before the key and let go after it, as a hand does.  A key carrying
 			 CTRL in its state with no Ctrl press of its own left MetaEventTranslator's m_lastModState on
 			 Ctrl: the force attack hold began and only ended on the next key without it, so a click sent
@@ -2239,6 +2138,26 @@ static void handleCommand( const AsciiString &command )
 			{ "CTRL", KEY_STATE_LCONTROL, KEY_LCTRL },
 			{ "SHIFT", KEY_STATE_LSHIFT, KEY_LSHIFT },
 		};
+
+		Int key = KEY_NONE;
+		const char *keyName = strtok( words, " " );
+		for( const LookupListRec *name = KeyNames; keyName && name->name; ++name )
+		{
+			if (strcmp( name->name, keyName ) == 0)
+				key = name->value;
+		}
+		// a modifier alone, or with another round it: key SHIFT ALT is the Windows layout switch
+		for( Int m = 0; keyName && m < (Int)ARRAY_SIZE( MODIFIER_KEYS ); ++m )
+		{
+			if (strcmp( MODIFIER_KEYS[ m ].word, keyName ) == 0)
+				key = MODIFIER_KEYS[ m ].key;
+		}
+		if (key == KEY_NONE)
+		{
+			replyError( "key wants a KEY_ name from CommandMap.ini or ALT, CTRL, SHIFT, e.g. key KEY_Z ALT" );
+			return;
+		}
+
 		Int modifiers = KEY_STATE_NONE;
 		Bool down = TRUE;
 		Bool up = TRUE;
@@ -2328,32 +2247,80 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
+	/// chat <all|allies> <words>: a line of chat as if typed.  chat log <from>: what was said in the match, from that line on
+	if (strncmp( command.str(), "chat ", 5 ) == 0)
+	{
+		const char *const audience = command.str() + 5;
+		const char *const refused = isAgentSocket() && isMatchRunning() ? OnlineAgent_matchRefusal() : NULL;
+		if (refused != NULL)
+		{
+			replyError( refused );
+			return;
+		}
+		if (strncmp( audience, "log ", 4 ) == 0)
+		{
+			replyMembers( TRUE, "chat", chatLogMembers( atoi( audience + 4 ) ).c_str() );
+			return;
+		}
+		const Bool isToAllies = strncmp( audience, "allies ", 7 ) == 0;
+		if (!isToAllies && strncmp( audience, "all ", 4 ) != 0)
+		{
+			replyError( "chat <all|allies> <words>, or chat log <from>" );
+			return;
+		}
+		if (!IsInGameChatAvailable())
+		{
+			replyError( "no match with chat is running" );
+			return;
+		}
+		const UnicodeString words( MultiByteToWideCharSingleLine( strchr( audience, ' ' ) + 1 ).c_str() );
+		InGameChat_sendLine( words, isToAllies ? INGAME_CHAT_ALLIES : INGAME_CHAT_EVERYONE, -1 );
+		replyOk( "\"sent\":true" );
+		return;
+	}
+
 	/* click <x> <y>, rclick <x> <y>
 		 A left (right) press and release at that screen pixel, carried the way Mouse.cpp carries a real
 		 one: the windows, the minimap among them, selection and orders all read the message's own
 		 position, so a click on a unit selects it and a right click on the radar orders there.  The
 		 cursor itself does not move.  Both halves carry time 0, which every click-or-drag test reads
 		 as a quick click.  A trailing HOLD sends the press alone, so a button can be shot pressed; the
-		 next click lets it go. */
+		 next click lets it go.  ALT carries Alt in the press's modifiers (the ping wheel's press);
+		 UP sends the release alone, where the cursor stands now. */
 	const Bool isRightClick = strncmp( command.str(), "rclick ", 7 ) == 0;
 	if (isRightClick || strncmp( command.str(), "click ", 6 ) == 0)
 	{
 		ICoord2D pixel;
-		char hold[ 8 ] = "";
-		const Int read = sscanf( command.str() + (isRightClick ? 7 : 6), "%d %d %7s", &pixel.x, &pixel.y, hold );
-		if (read < 2 || (read == 3 && strcmp( hold, "HOLD" ) != 0))
+		char first[ 8 ] = "", second[ 8 ] = "";
+		const Int read = sscanf( command.str() + (isRightClick ? 7 : 6), "%d %d %7s %7s", &pixel.x, &pixel.y, first, second );
+		Bool hold = FALSE, release = FALSE;
+		Int modifiers = KEY_STATE_NONE;
+		const char *words[] = { first, second };
+		Bool understood = read >= 2;
+		for (Int word = 0; word < 2 && understood; ++word)
 		{
-			replyError( "click and rclick want two screen pixels, x then y, and HOLD to keep the button down" );
+			if (strcmp( words[ word ], "HOLD" ) == 0)
+				hold = TRUE;
+			else if (strcmp( words[ word ], "UP" ) == 0)
+				release = TRUE;
+			else if (strcmp( words[ word ], "ALT" ) == 0)
+				modifiers |= KEY_STATE_LALT;
+			else if (words[ word ][ 0 ] != 0)
+				understood = FALSE;
+		}
+		if (!understood || (hold && release))
+		{
+			replyError( "click and rclick want two screen pixels, x then y, then HOLD (press only) or UP (release only) and ALT" );
 			return;
 		}
 		const GameMessage::Type left[] = { GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_DOWN, GameMessage::MSG_RAW_MOUSE_LEFT_BUTTON_UP };
 		const GameMessage::Type right[] = { GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_DOWN, GameMessage::MSG_RAW_MOUSE_RIGHT_BUTTON_UP };
 		const GameMessage::Type *halves = isRightClick ? right : left;
-		for (Int half = 0; half < (read == 3 ? 1 : 2); ++half)
+		for (Int half = release ? 1 : 0; half < (hold ? 1 : 2); ++half)
 		{
 			GameMessage *msg = TheMessageStream->appendMessage( halves[ half ] );
 			msg->appendPixelArgument( pixel );
-			msg->appendIntegerArgument( KEY_STATE_NONE );
+			msg->appendIntegerArgument( half == 0 ? modifiers : KEY_STATE_NONE );
 			msg->appendIntegerArgument( 0 );
 		}
 		replyOk( "\"clicked\":true" );
@@ -2524,7 +2491,7 @@ static void handleCommand( const AsciiString &command )
 		if (const char *refused = seatRefusal( slot, FALSE ))
 		{
 			std::string members( "\"error\":" );
-			appendJsonString( members, refused );
+			ControlServer_appendJson( members, refused );
 			replyMembers( FALSE, "observe", members.c_str() );
 			return;
 		}
@@ -2618,6 +2585,15 @@ static void handleCommand( const AsciiString &command )
 		return;
 	}
 
+	/// online <verb> ...: the online lobby and room, read and spoken to (OnlineControl_command)
+	if (command == "online" || strncmp( command.str(), "online ", 7 ) == 0)
+	{
+		std::string members;
+		const Bool ok = OnlineControl_command( command.getLength() > 6 ? command.str() + 6 : "", &members );
+		replyMembers( ok, "online", members.c_str() );
+		return;
+	}
+
 	/* netagain [<speed percent>] [map]: a -netgame copy plays a second match in the same process, on its
 		 slot list and seed, at that speed (or -gamespeed's, or retail's) on that map (or the last one).
 		 The match under way is cleared locally (no surrender, the room is meant to follow suit or be a
@@ -2671,7 +2647,7 @@ static void handleCommand( const AsciiString &command )
 			if (const char *refused = seatRefusal( slot, TRUE ))
 			{
 				std::string members( "\"error\":" );
-				appendJsonString( members, refused );
+				ControlServer_appendJson( members, refused );
 				replyMembers( FALSE, "cmd", members.c_str() );
 				return;
 			}
@@ -2689,7 +2665,7 @@ static void handleCommand( const AsciiString &command )
 		if (!ScenarioDrill_playerCommand( command.str() + 4, &pending.messages, &queued, &why ))
 		{
 			std::string members( "\"error\":" );
-			appendJsonString( members, why.str() );
+			ControlServer_appendJson( members, why.str() );
 			replyMembers( FALSE, "cmd", members.c_str() );
 			return;
 		}
@@ -2777,12 +2753,67 @@ static void handleCommand( const AsciiString &command )
 }
 
 // ------------------------------------------------------------------------------------------------
+// the console's agent
+// ------------------------------------------------------------------------------------------------
+
+Bool ControlServer_openAgent( Int port, AsciiString *why )
+{
+	const AsciiString account = OnlineAgent_account( why );
+	if (account.isEmpty())
+		return FALSE;
+
+	const Int openPort = TheGlobalData->m_controlPort > 0 ? TheGlobalData->m_controlPort : port;
+	if (openPort != theAgentPort)
+		ControlServer_closeAgent();
+	if (theListenSocket == INVALID_SOCKET && (openPort <= 0 || openPort > 65535 || !openListenSocket( openPort )))
+	{
+		why->format( "port %d cannot be opened, try agent on <port>", openPort );
+		return FALSE;
+	}
+	theAgentPort = openPort;
+	theAgentAccount = account;
+	DEBUG_LOG(("CONTROL: agent on, port %d\n", theAgentPort));
+	return TRUE;
+}
+
+void ControlServer_closeAgent( void )
+{
+	if (theAgentPort <= 0)
+		return;
+	if (isAgentSocket())
+		ControlServer_shutdown();
+	theAgentPort = 0;
+	DEBUG_LOG(("CONTROL: agent off\n"));
+}
+
+Int ControlServer_agentPort( void )
+{
+	return theAgentPort;
+}
+
+Bool ControlServer_isAgentVerb( const char *command )
+{
+	static const char *const AGENT_VERBS[] = { "ping", "format", "mapinfo", "observe", "buildspot", "cmd", "chat", "online" };
+	const std::string verb( command, strcspn( command, " " ) );
+	for (Int i = 0; i < (Int)ARRAY_SIZE( AGENT_VERBS ); ++i)
+	{
+		if (verb == AGENT_VERBS[ i ])
+			return TRUE;
+	}
+	return FALSE;
+}
+
+// ------------------------------------------------------------------------------------------------
 // the two ticks
 // ------------------------------------------------------------------------------------------------
 
 void ControlServer_poll( void )
 {
-	if (TheGlobalData == NULL || TheGlobalData->m_controlPort <= 0)
+	if (TheGlobalData == NULL)
+		return;
+	if (theAgentPort > 0 && !OnlineAgent_isSignedIn( theAgentAccount ))
+		ControlServer_closeAgent();
+	if (theAgentPort <= 0 && TheGlobalData->m_controlPort <= 0)
 		return;
 
 	if (theSaveAtFrame != 0 && TheGameLogic != NULL && TheGameLogic->isInGame() && !TheGameLogic->isInShellGame()
@@ -2814,7 +2845,6 @@ void ControlServer_poll( void )
 	}
 
 	updateLockstep();
-	releaseDrillHolds();
 
 	// lan host's map, once the room it opened is up
 	extern void LanControl_update( void );
@@ -2910,6 +2940,9 @@ void ControlServer_poll( void )
 
 		handleCommand( payload );
 	}
+
+	if (theAgentPort > 0)
+		OnlineAgent_announce();
 }
 
 void ControlServer_runCommands( void )
@@ -2920,6 +2953,12 @@ void ControlServer_runCommands( void )
 	for( std::vector<PendingCommand>::iterator it = thePendingCommands.begin();
 			 it != thePendingCommands.end(); ++it )
 	{
+		if (it->practiceSeed > 0)
+		{
+			if (isPracticeReady())
+				startPracticeOver( it->practiceSeed );
+			continue;
+		}
 		/* cmd's messages join the frame's command list ahead of the recorder, which writes them down,
 			 and of processCommandList, which runs them; a playback reads them back onto the same frame. */
 		if (!it->messages.empty())

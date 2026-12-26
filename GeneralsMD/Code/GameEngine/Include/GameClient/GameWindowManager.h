@@ -380,7 +380,7 @@ protected:
 	void touchCancelPress( const ICoord2D &pos );	///< the pressed window lets go, as a release off it
 	void touchScroll( const ICoord2D &at, Int pixels );	///< a drag of that many pixels at that point
 	void touchKeyboardPan( void );
-	void touchForget( GameWindow *window );				///< a window going away
+	void touchForget( GameWindow *window );		///< a window going away
 public:
 	/// a finger resting on a list, not yet a tap or a scroll (the list sees its press only at the lift): where
 	Bool touchListPress( GameWindow *list, ICoord2D *at ) const;

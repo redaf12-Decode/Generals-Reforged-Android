@@ -77,7 +77,6 @@
 #include "GameClient/DirectStrikeEndScreen.h"
 #include "GameClient/Line2D.h"
 #include "GameClient/Mouse.h"
-#include "GameClient/TouchControls.h"
 #include "GameClient/UIStyle.h"
 #include "GameClient/View.h"
 #include "GameLogic/GameLogic.h"
@@ -120,9 +119,6 @@ namespace
 	Bool s_abilitiesOpen = FALSE;
 	Bool s_scoreboard = FALSE;							///< Tab held
 	Bool s_homed = FALSE;										///< the camera went to the plot when the match opened
-	Int s_touchFit = 0;											///< draws left before the plot is slid clear of the touch keys
-	Coord3D s_touchPlotAt;										///< where lookAtPlot looked
-	Bool s_touchZoomed = FALSE;							///< the camera was pulled back once to fit the plot between the keys
 
 	/** The build grid's cells as the last draw filled them, for the press after it.  The hero keeps the top
 		* row's last cell; the rest run row by row: every unit of the open tiers in tier order, then one locked
@@ -218,15 +214,8 @@ static Bool inside( const DirectStrikeHudBox &b, const ICoord2D *p )
 	return b.contains( p->x, p->y );
 }
 
-/// under touch the screen's middle, where the touch HUD's crosshair puts every order and the ghost rides
 static const ICoord2D *mousePos( void )
 {
-	if( TouchControls_enabled() )
-	{
-		static ICoord2D centre;
-		centre = TouchControls_crosshair();
-		return &centre;
-	}
 	return &TheMouse->getMouseStatus()->pos;
 }
 
@@ -457,8 +446,6 @@ static DirectStrikeHudBox abilitiesPanel( void )
 static Bool overHud( const ICoord2D *mouse )
 {
 	const DirectStrikeHudLayout &l = s_layout;
-	if( TouchControls_enabled() )
-		return FALSE;		// not drawn under touch: none of its boxes stands on the screen
 	if( !s_seated )
 		return inside( l.map, mouse ) || inside( l.waveBar, mouse ) || inside( l.countdown, mouse ) || inside( l.matchClock, mouse )
 			|| inside( l.menu, mouse ) || inside( l.diplomacy, mouse );
@@ -2172,7 +2159,6 @@ Bool DirectStrikeHud_isShowing( void )
 	* on the block of slots the pointer centres, red where whyNotPlace says no. */
 //-------------------------------------------------------------------------------------------------
 static void lookAtPlot( void );
-static void fitPlotToTouch( void );
 
 static void destroyGhost( void )
 {
@@ -2318,8 +2304,6 @@ void DirectStrikeHud_preDraw( void )
 		s_homed = TRUE;
 		lookAtPlot();
 	}
-	if( s_touchFit > 0 && --s_touchFit == 0 )
-		fitPlotToTouch();
 	fillGrid();
 
 	// a picked up unit that has gone, an armed unit the player can no longer pay for or a hero now bought
@@ -2398,8 +2382,7 @@ void DirectStrikeHud_draw( void )
 {
 	begin( hudSide(), s_layout.scale );
 	s_tip.clear();
-	// under touch the touch HUD carries the mode: its fans buy, its crosshair places, its chip reads the clock
-	if( !s_showing || TouchControls_enabled() )
+	if( !s_showing )
 		return;
 	if( s_seated )
 	{
@@ -2458,63 +2441,6 @@ static void lookAtPlot( void )
 	at.y = 0.5f * ( lo.y + hi.y );
 	at.z = TheTerrainLogic->getGroundHeight( at.x, at.y );
 	turnToLane();
-	TheTacticalView->lookAt( &at );
-	// the touch keys stand over the screen's right part: once the camera has drawn there, slide the plot clear of them
-	s_touchPlotAt = at;
-	s_touchFit = TouchControls_enabled() ? 2 : 0;
-	s_touchZoomed = FALSE;
-}
-
-/** On a touch screen the arc's keys cover the right of the screen and the camera stick its bottom left, and the
-	* plot centred on the screen ran under the arc's inner keys (the owner, 2026-12-05).  The plot's corners as the
-	* camera now draws them are centred in the columns between the two, by sliding the camera sideways only. */
-static void fitPlotToTouch( void )
-{
-	Int left = 0, right = 0;
-	Coord2D lo, hi;
-	if( !TouchControls_openColumns( &left, &right ) || !TheDirectStrikeDirector->getPlotBounds( s_team, s_seat, &lo, &hi ) )
-		return;
-	Int least = 0x7fffffff, most = -0x7fffffff;
-	for( Int corner = 0; corner < 4; ++corner )
-	{
-		Coord3D world;
-		world.x = corner & 1 ? hi.x : lo.x;
-		world.y = corner & 2 ? hi.y : lo.y;
-		world.z = TheTerrainLogic->getGroundHeight( world.x, world.y );
-		ICoord2D screen;
-		if( TheTacticalView->worldToScreenTriReturn( &world, &screen ) == View::WTS_INVALID )
-			return;
-		least = min( least, (Int)screen.x );
-		most = max( most, (Int)screen.x );
-	}
-	/* A plot wider than the columns (a 16:9 phone, a 4:3 tablet: the plot ran from under the stick to under the
-		 arc) has the camera pulled back first, never more than twice as far, and is slid on the next draws */
-	const Int wide = most - least, open = right - left - 2 * ( right - left ) / 40;
-	if( !s_touchZoomed && wide > open && open > 0 )
-	{
-		s_touchZoomed = TRUE;
-		// the height is what the view settles its zoom on every draw; the zoom is set too so the next draw has it
-		const Real farther = min( 2.0f, (Real)wide / (Real)open );
-		TheTacticalView->setHeightAboveGround( TheTacticalView->getHeightAboveGround() * farther );
-		TheTacticalView->setZoom( TheTacticalView->getZoom() * farther );
-		TheTacticalView->lookAt( &s_touchPlotAt );
-		s_touchFit = 2;
-		return;
-	}
-	const Int shift = ( left + right ) / 2 - ( least + most ) / 2;
-	if( shift == 0 )
-		return;
-	// the ground point that stands `shift` pixels left of the middle is the camera's new target
-	ICoord2D middle, moved;
-	middle.x = TheTacticalView->getWidth() / 2;
-	middle.y = moved.y = TheTacticalView->getHeight() / 2;
-	moved.x = middle.x - shift;
-	Coord3D was, now;
-	TheTacticalView->screenToWorldAtZ( &middle, &was, s_touchPlotAt.z );
-	TheTacticalView->screenToWorldAtZ( &moved, &now, s_touchPlotAt.z );
-	Coord3D at = s_touchPlotAt;
-	at.x += now.x - was.x;
-	at.y += now.y - was.y;
 	TheTacticalView->lookAt( &at );
 }
 
@@ -2626,8 +2552,7 @@ static void releaseAt( const ICoord2D *mouse );
 
 Bool DirectStrikeHud_press( const ICoord2D *mouse, Bool right )
 {
-	// under touch a finger on the map is never the plot's (the owner, 2026-12-05): the crosshair places
-	if( !s_showing || TouchControls_enabled() )
+	if( !s_showing )
 		return FALSE;
 	const DirectStrikeHudLayout &l = s_layout;
 
@@ -2738,7 +2663,7 @@ static Bool pressWorld( const ICoord2D *mouse )
 //-------------------------------------------------------------------------------------------------
 void DirectStrikeHud_release( const ICoord2D *mouse )
 {
-	if( !s_showing || !s_seated || TouchControls_enabled() )
+	if( !s_showing || !s_seated )
 		return;
 	releaseAt( mouse );
 }

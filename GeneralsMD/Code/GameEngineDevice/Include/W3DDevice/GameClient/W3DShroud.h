@@ -140,6 +140,8 @@ protected:
 	Int m_logicCellsX = 0;						///<cells logic has written across, its partition's; nought before the first
 	Int m_logicCellsY = 0;
 	UnsignedInt m_lastPushMs = 0;				///<wall clock of the last pushDirect3D11, nought before the first
+	UnsignedInt m_fowSourceUpdates = 0;	///<cells written since the shroud was made, for [GX-FOW]
+	UnsignedInt m_fowCopies = 0;	///<source-to-destination copies, for [GX-FOW]
 	void pushDirect3D11(Bool written);			///<the soft, eased shroud on Direct3D 11 outside Classic
 };
 

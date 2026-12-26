@@ -95,6 +95,21 @@ require(options, "min( p.flow.maxScroll, p.scroll + board )",
 require(options, "TouchUI_dp( 28 )",
         "the page's thumb is a finger long, and its track a finger wide")
 
+# --- the map picker's grid scrolls itself, not its hidden rows --------------
+picker = read(engine, "Source", "GameClient", "GUI", "MapPicker.cpp")
+require(picker, "WIN_STATUS_TOUCH_SCROLL",
+        "the map picker asks the touch layer to scroll its grid")
+require(picker, "case GWM_TOUCH_SCROLL:",
+        "the map picker scrolls by the finger's pixels")
+require(picker, "grooveHitLeft",
+        "the picker's track has a finger's hit area")
+
+manager = read(engine, "Source", "GameClient", "GUI", "GameWindowManager.cpp")
+require(manager, "BitTest( list->winGetStatus(), WIN_STATUS_TOUCH_SCROLL )",
+        "a self-scrolling list gets the drag, not GadgetListBoxScrollPixels")
+require(manager, "winSendInputMsg( list, GWM_TOUCH_SCROLL",
+        "the map grid is handed the finger's pixels")
+
 # --- the touch layer hands the drag to the surface --------------------------
 touch = read(device, "Source", "SdlDevice", "GameClient", "SdlTouchGesture.cpp")
 require(touch, "BitTest(w->winGetStatus(), WIN_STATUS_TOUCH_SCROLL)",

@@ -17,8 +17,13 @@
 //-------------------------------------------------------------------------------------------------
 void KeyGrid_glassForAspect( Real aspect, Int *width, Int *height );
 
+/** KeyGrid_glassForAspect grown by Minimap Size (`percent`, 100 to 200) in the map's own shape.  200 is twice
+	* that glass, or as much as there is room for: the deck rides on the glass's right side and must not meet the
+	* right console on an interface `areaWidth` wide, in 1080 pixels, and what stands over the box needs its
+	* height.  The slider's steps share that growth out, so each one shows. */
+void KeyGrid_glassForSize( Real aspect, Int percent, Real areaWidth, Int *width, Int *height );
+
 enum { KEY_GRID_SHELF_KEYS = 4 };			///< Options, Beacon, Worker, Chat, left to right on the shelf
-enum { KEY_GRID_SIGNAL_KEYS = 3 };		///< the smoke signal keys at the shelf's left
 
 /// the reference screen the mockups are drawn at; every rectangle below is these pixels times `scale`
 #define KEY_GRID_DESIGN_W 1920.0f
@@ -27,7 +32,7 @@ enum { KEY_GRID_SIGNAL_KEYS = 3 };		///< the smoke signal keys at the shelf's le
 //-------------------------------------------------------------------------------------------------
 /** Where Key Grid puts everything on one screen, in screen pixels.  The left console stands on the
 	* HudWidth area's left edge and the screen's foot: the radar box round the glass, the shelf on the box
-	* with the signal keys and the four tool keys, the spine standing out of the box's right side with the
+	* with the four tool keys, the spine standing out of the box's right side with the
 	* power meter sunk in it and the money head on it, and the deck of three rows hanging off the spine.
 	* The right side (portrait, rank, minimise and General keys) is the Reforged bar's and not here.
 	* The owner's V21 mockups at 1920x1080; Tools/hud_key_grid.py's rects() and compose() hold the same numbers. */
@@ -35,11 +40,10 @@ enum { KEY_GRID_SIGNAL_KEYS = 3 };		///< the smoke signal keys at the shelf's le
 struct KeyGridRects
 {
 	Real scale;															///< 1080 pixels to screen pixels: ControlBarUniformScale() / 1.8
+	Int glassWidth, glassHeight;						///< the glass at 1080 (KeyGrid_glassForSize), which every piece stands from
 	IRegion2D glass;												///< the radar's picture, the map's shape: 5,1064-h .. 5+w,1064
 	IRegion2D box;													///< the radar box round it, from the area's left edge to the foot
 	IRegion2D shelf;												///< the plate on the box: 0,top .. max(box, 345),box top + 2
-	IRegion2D signals;											///< the three signal keys' strip at the shelf's left
-	IRegion2D signalKeys[ KEY_GRID_SIGNAL_KEYS ];	///< 40x30 from x 11, 44 apart, the shelf's top + 10: attack, defend, attention
 	IRegion2D shelfKeys[ KEY_GRID_SHELF_KEYS ];	///< 44x34 from x 156, 46 apart: Options, Beacon, Worker, Chat
 	IRegion2D spine;												///< 40 wide out of the box's right side, the shelf's top + 24 to the foot
 	IRegion2D deckSwitch;										///< the squad tray switch, 36x34: on the spine at y 742 where the box is low
@@ -52,16 +56,22 @@ struct KeyGridRects
 	IRegion2D cells[ COMMAND_PLACE_COUNT ];	///< 90x72, 100 apart, rows 88 apart from y 830, A in by 25 and Z by 75
 };
 
-/** Fill `out` for a screen, the HudWidth `area` on it, a scale and the map's aspect (0 or less is
-	* today's glass, 322x232).  Pure. */
+/** Fill `out` for a screen, the HudWidth `area` on it, a scale, the map's aspect (0 or less is
+	* today's glass, 322x232) and Minimap Size's percent.  Pure. */
 void KeyGridLayoutForScreen( Int screenWidth, Int screenHeight, const IRegion2D &area, Real scale, Real mapAspect,
-	KeyGridRects *out );
+	Int minimapSize, KeyGridRects *out );
 
 /** A place's letter, Q W E R T Y A S D F G H Z X C V B N in CommandPlace order; 0 off the grid. */
 inline WideChar ControlBar_commandPlaceKey( Int place )
 {
 	return place >= 0 && place < COMMAND_PLACE_COUNT ? (WideChar)"QWERTYASDFGHZXCVBN"[ place ] : 0;
 }
+
+/** What to paint on a place: the key its command (COMMAND_SLOT01 to 18) is on now, as the player's
+	* Windows layout prints it ("A" for Q's key on a French board), "S+Q" with Shift; empty for no key. */
+UnicodeString ControlBar_commandPlaceLabel( Int place );
+/// The key maps were read again: the labels are looked up afresh.
+void ControlBar_commandPlaceKeysChanged( void );
 
 //-------------------------------------------------------------------------------------------------
 /** What a builder's structure is for, on Key Grid's rows (order.py's role()).  A fake reads as the
@@ -128,6 +138,9 @@ extern const Int KEY_GRID_RIDER_PLACES[ 11 ];
 	* whatever is left on any free place. */
 //-------------------------------------------------------------------------------------------------
 Bool ControlBar_keyGridPlaces( const KeyGridSlot *slots, Int count, Int *places );
+/** ControlBar_keyGridPlaces for a command set's own MAX_COMMANDS_PER_SET buttons, NULL for an empty slot,
+	* with nothing selected and no match running: the options menu's Hotkeys page. */
+void ControlBar_commandSetPlaces( const CommandButton *const *commands, Int *places );
 
 //-------------------------------------------------------------------------------------------------
 /** The squad tray on the deck (GroupPanel): `count` entries on the grid's places in reading order,

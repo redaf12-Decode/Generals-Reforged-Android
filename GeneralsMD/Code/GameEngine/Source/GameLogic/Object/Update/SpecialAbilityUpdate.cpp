@@ -43,6 +43,7 @@
 #include "Common/MiscAudio.h"
 #include "Common/Xfer.h"
 
+#include "GameClient/CaptureLook.h"
 #include "GameClient/Drawable.h"
 #include "GameClient/FXList.h"
 #include "GameClient/Eva.h"
@@ -90,9 +91,6 @@ SpecialAbilityUpdate::SpecialAbilityUpdate( Thing *thing, const ModuleData* modu
   m_targetPos.zero();
   m_locationCount = 0;
   m_specialObjectEntries = 0;
-  m_unpackLaserID = INVALID_ID;
-  m_triggerShotID = INVALID_ID;
-  m_flybyID = INVALID_ID;
   m_noTargetCommand = false;
   m_packingState = STATE_NONE;
   m_facingInitiated = false;
@@ -350,29 +348,6 @@ UpdateSleepTime SpecialAbilityUpdate::update( void )
     return calcSleepTime();
   }
 
-  // The TriggerWeapon's shot is in the air and the UnpackLaser stays on its target, the aim and the
-  // lost camouflage with it, until the shot lands (startHoldingForTriggerShot). An order or death
-  // ended it above. A shot with no beam up (a persistent ability's) is not held for.
-  if( m_triggerShotID != INVALID_ID && m_unpackLaserID == INVALID_ID )
-    m_triggerShotID = INVALID_ID;
-  if( m_triggerShotID != INVALID_ID )
-  {
-    Object *shot = TheGameLogic->findObjectByID( m_triggerShotID );
-    if( shot == NULL || shot->isEffectivelyDead() )
-    {
-      m_triggerShotID = INVALID_ID;
-      finishAbility();
-      return calcSleepTime();
-    }
-    getObject()->setModelConditionState( MODELCONDITION_UNPACKING );
-    aimUnpackLaser();
-    StealthUpdate* stealth = getObject()->getStealth();
-    if( stealth )
-      stealth->markAsDetected();
-    return calcSleepTime();
-  }
-
-
   //DETERMINE OUR PHASE! BRAIN LOGIC
   if( !isPreparationComplete() )
   {
@@ -406,11 +381,7 @@ UpdateSleepTime SpecialAbilityUpdate::update( void )
       else
       {
         endPreparation();
-        if( startHoldingForTriggerShot() )
-        {
-          //VARIATION -- the beam stays on the target until the shot lands (top of this function)
-        }
-        else if( needToPack() )
+        if( needToPack() )
         {
           //STEP 5 -- PACK
           //Note: If we actually do pack, then cleanup will be handled in
@@ -490,13 +461,9 @@ UpdateSleepTime SpecialAbilityUpdate::update( void )
         else
           endPreparation();
 
-        if( startHoldingForTriggerShot() )
+        if( needToPack() )
         {
-          //VARIATION -- the beam stays on the target until the shot lands (top of this function)
-        }
-        else if( needToPack() )
-        {
-          //STEP 5 -- PACK 
+          //STEP 5 -- PACK
           //Note: If we actually do pack, then cleanup will be handled in 
           //handlePackingProcess(), near the top of this function.
           startPacking(true);
@@ -544,8 +511,6 @@ Bool SpecialAbilityUpdate::initiateIntentToDoSpecialPower( const SpecialPowerTem
   m_facingComplete = false;
   m_withinStartAbilityRange = false;
   m_captureFlashPhase = 0.0f;   // a restarted capture starts its flash over, not part way up the ramp
-  killUnpackLaser();
-  m_triggerShotID = INVALID_ID;
 
 //  getObject()->getControllingPlayer()->getAcademyStats()->recordSpecialPowerUsed( specialPowerTemplate );
 
@@ -690,8 +655,6 @@ void SpecialAbilityUpdate::onExit( Bool cleanup )
 
   TheAudio->removeAudioEvent( m_prepSoundLoop.getPlayingHandle() );
   endPreparation();
-  killUnpackLaser();
-  m_triggerShotID = INVALID_ID;
 
   if( !data->m_specialObjectsPersistent || cleanup && !data->m_specialObjectsPersistWhenOwnerDies )
   {
@@ -726,9 +689,6 @@ Bool SpecialAbilityUpdate::handlePackingProcessing()
   const SpecialAbilityUpdateModuleData* data = getSpecialAbilityUpdateModuleData();
   if( m_animFrames > 0 )
   {
-    if( m_packingState == STATE_UNPACKING )
-      aimUnpackLaser();
-
     m_animFrames--;
     if( m_animFrames == 0 )
     {
@@ -742,9 +702,6 @@ Bool SpecialAbilityUpdate::handlePackingProcessing()
           getObject()->setOrientation( getObject()->getOrientation() + PI );
         }
         m_packingState = STATE_UNPACKED;
-        // a TriggerWeapon's beam stays on into the shot's flight (startHoldingForTriggerShot)
-        if( !data->m_triggerWeapon )
-          killUnpackLaser();
       }
       else if( m_packingState == STATE_PACKING )
       {
@@ -903,102 +860,6 @@ void SpecialAbilityUpdate::startUnpacking()
   AIUpdateInterface *ai = getObject()->getAIUpdateInterface();
   if (ai)
     ai->aiBusy(CMD_FROM_AI);
-
-  // UnpackLaser: a beam from the attach bone onto the target for as long as the unpacking lasts (the
-  // Maroon Beret lasing a target). Logic makes the object and takes it away again; aimUnpackLaser
-  // points it every frame of the unpacking.
-  Object *target = TheGameLogic->findObjectByID( m_targetID );
-  const ThingTemplate *laserTemplate = data->m_unpackLaserName.isEmpty() ? NULL : TheThingFactory->findTemplate( data->m_unpackLaserName );
-  if( target && laserTemplate )
-  {
-    killUnpackLaser();
-    Object *laser = TheThingFactory->newObject( laserTemplate, getObject()->getTeam() );
-    laser->setPosition( getObject()->getPosition() );
-    m_unpackLaserID = laser->getID();
-    aimUnpackLaser();
-  }
-
-  // UnpackFlybyWeapon: an aircraft that crosses the unit on the line to the target while it unpacks,
-  // the projectile of a shot at a point UnpackFlybyRun past the unit on that line (its own start is
-  // its DumbProjectileBehavior's StartDistanceBack behind that point). The TriggerWeapon leaves
-  // from it (the Maroon Beret's TB2 dropping its Kemankes).
-  m_flybyID = INVALID_ID;
-  if( target && data->m_unpackFlybyWeapon )
-  {
-    const Coord3D *from = getObject()->getPosition();
-    Real dx = target->getPosition()->x - from->x;
-    Real dy = target->getPosition()->y - from->y;
-    Real length = sqrtf( sqr( dx ) + sqr( dy ) );
-    if( length > 0.0f )
-    {
-      Region3D extent;
-      TheTerrainLogic->getExtent( &extent );
-      Coord3D end;
-      end.x = clamp( extent.lo.x + 1.0f, from->x + dx * data->m_unpackFlybyRun / length, extent.hi.x - 1.0f );
-      end.y = clamp( extent.lo.y + 1.0f, from->y + dy * data->m_unpackFlybyRun / length, extent.hi.y - 1.0f );
-      end.z = from->z;	// its height is taken over the unit's ground, not over a far hill or valley
-      TheWeaponStore->createAndFireTempWeapon( data->m_unpackFlybyWeapon, getObject(), &end, &m_flybyID );
-    }
-  }
-}
-
-//-------------------------------------------------------------------------------------------------
-/** The beam's far end on the middle of the target, the way the Missile Defender's laser is aimed
-	* every frame of its preparation (continuePreparation). Left to follow the target by itself, the
-	* beam's LaserUpdate ends it at the target's feet, and a beam from a rifle a few feet up to a tank's
-	* ground point runs along the ground, in and out of every rise between. The near end follows the
-	* attach bone on the client. Only the beam's client update is touched. */
-//-------------------------------------------------------------------------------------------------
-void SpecialAbilityUpdate::aimUnpackLaser()
-{
-  Object *laser = TheGameLogic->findObjectByID( m_unpackLaserID );
-  Object *target = TheGameLogic->findObjectByID( m_targetID );
-  Drawable *laserDraw = laser ? laser->getDrawable() : NULL;
-  if( !laserDraw || !target )
-    return;
-
-  static NameKeyType key_LaserUpdate = NAMEKEY( "LaserUpdate" );
-  LaserUpdate *update = (LaserUpdate*)laserDraw->findClientUpdateModule( key_LaserUpdate );
-  if( !update )
-    return;
-
-  // at the middle's height, on the face of the target he sees and a unit out from it: at the middle
-  // itself the end and its dot were inside the hull, which hid them
-  Coord3D center, endPos;
-  target->getGeometryInfo().getCenterPosition( *target->getPosition(), center );
-  target->getGeometryInfo().getFootprintEdgeToward( center, *target->getUnitDirectionVector2D(), *getObject()->getPosition(), 1.0f, endPos );
-  update->initLaser( getObject(), NULL, getObject()->getPosition(), &endPos, getSpecialAbilityUpdateModuleData()->m_specialObjectAttachToBoneName );
-}
-
-//-------------------------------------------------------------------------------------------------
-/** Right after the trigger: with the UnpackLaser still up and the TriggerWeapon's shot in the air,
-	* the ability stays on, standing still with the beam on the target, until the shot lands (the top
-	* of update). Without either, the ability finishes as it always did. */
-//-------------------------------------------------------------------------------------------------
-Bool SpecialAbilityUpdate::startHoldingForTriggerShot()
-{
-  if( m_triggerShotID == INVALID_ID )
-    return FALSE;
-  if( m_unpackLaserID == INVALID_ID || TheGameLogic->findObjectByID( m_triggerShotID ) == NULL )
-  {
-    m_triggerShotID = INVALID_ID;
-    return FALSE;
-  }
-  AIUpdateInterface *ai = getObject()->getAIUpdateInterface();
-  if( ai )
-    ai->aiBusy( CMD_FROM_AI );
-  return TRUE;
-}
-
-//-------------------------------------------------------------------------------------------------
-void SpecialAbilityUpdate::killUnpackLaser()
-{
-  if( m_unpackLaserID == INVALID_ID )
-    return;
-  Object *laser = TheGameLogic->findObjectByID( m_unpackLaserID );
-  if( laser )
-    TheGameLogic->destroyObject( laser );
-  m_unpackLaserID = INVALID_ID;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -1235,9 +1096,17 @@ void SpecialAbilityUpdate::startPreparation()
         draw->setAnimationCompletionTime(data->m_preparationFrames);
 
       //Warn the victim so he might have a chance to react!
-      if( target && target->isLocallyControlled() )
+      if( target )
       {
-        TheEva->setShouldPlay( EVA_BuildingBeingStolen );
+        // Keep GLA Stealth buildings revealed while capture is in progress so re-cloaking does not abort capture (#336).
+        StealthUpdate *stealth = target->getStealth();
+        if( stealth )
+        {
+          stealth->keepDetected( 3 );
+          target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+        }
+        if( target->isLocallyControlled() )
+          TheEva->setShouldPlay( EVA_BuildingBeingStolen );
       }
       TheRadar->tryInfiltrationEvent( target );
       
@@ -1270,9 +1139,16 @@ void SpecialAbilityUpdate::startPreparation()
         }
 
         //Warn the victim so he might have a chance to react!
-        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING && target && target->isLocallyControlled() )
+        if( spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING && target )
         {
-          TheEva->setShouldPlay( EVA_BuildingBeingStolen );
+          StealthUpdate *stealth = target->getStealth();
+          if( stealth )
+          {
+            stealth->keepDetected( 3 );
+            target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+          }
+          if( target->isLocallyControlled() )
+            TheEva->setShouldPlay( EVA_BuildingBeingStolen );
         }
         TheRadar->tryInfiltrationEvent( target );
 
@@ -1382,6 +1258,13 @@ Bool SpecialAbilityUpdate::continuePreparation()
         //It's been captured by a colleague, so cancel!
         return false;
       }
+
+      // Keep stealthed buildings revealed for the duration of the capture (#336).
+      if( StealthUpdate *stealth = target->getStealth() )
+      {
+        stealth->keepDetected( 3 );
+        target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+      }
         
       //Specialized code that specifically creates and looks up a laser update.
       for( std::list<ObjectID>::iterator it = m_specialObjectIDList.begin(); it != m_specialObjectIDList.end(); ++it )
@@ -1417,6 +1300,13 @@ Bool SpecialAbilityUpdate::continuePreparation()
         return false;
       }
 
+      // Keep stealthed buildings revealed for the duration of the capture (#336).
+      if( StealthUpdate *stealth = target->getStealth() )
+      {
+        stealth->keepDetected( 3 );
+        target->setStatus( MAKE_OBJECT_STATUS_MASK( OBJECT_STATUS_DETECTED ) );
+      }
+
       if (data->m_doCaptureFX)
       {
         Drawable *targetDraw = target->getDrawable();
@@ -1428,21 +1318,25 @@ Bool SpecialAbilityUpdate::continuePreparation()
           Real denominator = MAX(1, data->m_preparationFrames);
           Real increment = 1.0f - ((Real)m_prepFrames / denominator );
           m_captureFlashPhase += ConvertRetailPerFrameRate( increment / 3.0f );
+          CaptureLook_note( target, getObject(), increment );
 
           Bool thisPhase = ( ((Int)m_captureFlashPhase) & 1 );// are we in a flashy phase this frame?
 
           if ( lastPhase && ( ! thisPhase ) ) 
           {
 
-            RGBColor myHouseColor; 
-            // the colour the capturer is drawn in on this screen, which the colour scheme option may
-            // have changed; it only tints the flash, so nothing in the simulation reads it
-            myHouseColor.setFromInt( clientColor( getObject()->getIndicatorColor() ) );
+            if ( !CaptureLook_replacesFlash() )
+            {
+              RGBColor myHouseColor;
+              // the colour the capturer is drawn in on this screen, which the colour scheme option may
+              // have changed; it only tints the flash, so nothing in the simulation reads it
+              myHouseColor.setFromInt( clientColor( getObject()->getIndicatorColor() ) );
 
-            Real saturation = TheGlobalData->m_selectionFlashSaturationFactor;
-            targetDraw->saturateRGB( myHouseColor, saturation );
+              Real saturation = TheGlobalData->m_selectionFlashSaturationFactor;
+              targetDraw->saturateRGB( myHouseColor, saturation );
 
-            targetDraw->flashAsSelected( &myHouseColor ); //In MY house color, not his!
+              targetDraw->flashAsSelected( &myHouseColor ); //In MY house color, not his!
+            }
 
             AudioEventRTS defectorTimerSound = TheAudio->getMiscAudio()->m_defectorTimerTickSound;
             defectorTimerSound.setObjectID( m_targetID );
@@ -1499,32 +1393,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
 
   Bool okToLoseStealth = TRUE;
 
-  // TriggerWeapon: the effect is one shot of it at the target, whatever the power type would have
-  // done (the Maroon Beret's Designate Target is a timed charge that plants nothing)
-  if( data->m_triggerWeapon )
-  {
-    Object *target = TheGameLogic->findObjectByID( m_targetID );
-    // from the UnpackFlybyWeapon's aircraft while it is still in the air, else from the unit
-    Object *flyby = TheGameLogic->findObjectByID( m_flybyID );
-    const Object *source = ( flyby && !flyby->isEffectivelyDead() ) ? flyby : object;
-    m_triggerShotID = INVALID_ID;
-    if( target )
-      TheWeaponStore->createAndFireTempWeapon( data->m_triggerWeapon, source, target, &m_triggerShotID );
-    else if( m_targetPos.x || m_targetPos.y || m_targetPos.z )
-      TheWeaponStore->createAndFireTempWeapon( data->m_triggerWeapon, source, &m_targetPos );
-    // the aircraft flies its path by position, and the fall its physics piled up meanwhile (the
-    // launch hands the launcher's velocity on) threw the munition at the ground under it
-    // and the kill is the unit's even if the aircraft is gone by the time it lands
-    Object *shot = TheGameLogic->findObjectByID( m_triggerShotID );
-    if( shot && source != object )
-    {
-      if( shot->getPhysics() )
-        shot->getPhysics()->scrubVelocityZ( 0.0f );
-      shot->setProducer( object );
-    }
-    m_flybyID = INVALID_ID;
-  }
-  else switch( spTemplate->getSpecialPowerType() )
+  switch( spTemplate->getSpecialPowerType() )
   {
     case SPECIAL_MISSILE_DEFENDER_LASER_GUIDED_MISSILES:
     {
@@ -1695,6 +1564,7 @@ void SpecialAbilityUpdate::triggerAbilityEffect()
       }
 
       target->defect( object->getControllingPlayer()->getDefaultTeam(), ConvertRetailFrames( 1u ) ); // one retail frame of flash!
+      CaptureLook_noteWon( target, object );
 
       SpecialPowerModuleInterface *spmInterface = getMySPM();
       if (spmInterface && spTemplate->getSpecialPowerType() == SPECIAL_BLACKLOTUS_CAPTURE_BUILDING )
@@ -2240,7 +2110,8 @@ void SpecialAbilityUpdate::xfer( Xfer *xfer )
 	// 2: the UnpackLaser beam's ID
 	// 3: the TriggerWeapon shot the beam is held on for
 	// 4: the UnpackFlybyWeapon's aircraft
-	XferVersion currentVersion = 4;
+	// 5: all three gone again; 2 to 4 read them and throw them away
+	XferVersion currentVersion = 5;
 	XferVersion version = currentVersion;
 	xfer->xferVersion( &version, currentVersion );
 
@@ -2292,12 +2163,15 @@ void SpecialAbilityUpdate::xfer( Xfer *xfer )
   // capture flash phase
   xfer->xferReal( &m_captureFlashPhase );
 
-	if( version >= 2 )
-		xfer->xferObjectID( &m_unpackLaserID );
-	if( version >= 3 )
-		xfer->xferObjectID( &m_triggerShotID );
-	if( version >= 4 )
-		xfer->xferObjectID( &m_flybyID );
+	if( version >= 2 && version <= 4 )
+	{
+		const Int retiredIDCount = version - 1;
+		for( Int i = 0; i < retiredIDCount; ++i )
+		{
+			ObjectID discardID;
+			xfer->xferObjectID( &discardID );
+		}
+	}
 
 }  // end xfer
 

@@ -76,6 +76,9 @@ public:
 	static Int getInterfaceMask() { return MODULEINTERFACE_DRAW; }
 	
 	virtual void doDrawModule(const Matrix3D* transformMtx) = 0;
+	/** TRUE while doDrawModule writes only this module and its own render object, so a job may call it.  A module that
+		overrides doDrawModule with more than that overrides this as well. */
+	virtual Bool canDrawInJob() const { return FALSE; }
 
 	/** LOGIC-THREAD.md phase 2, M4: what the constructor would do on the device, the asset manager or
 		the scene (render objects, textures, emitters).  The drawable calls it once, at the end of its
@@ -104,6 +107,9 @@ public:
 	virtual Bool isVisible() const { return true; }	///< for limiting tree sway, etc to visible objects
 
 	virtual void reactToTransformChange(const Matrix3D* oldMtx, const Coord3D* oldPos, Real oldAngle) = 0;
+	/** reactToTransformChange from inside a job, where only this module and its own render object may be
+		written.  FALSE when the move asks for more than that, and the main thread then calls the other one. */
+	virtual Bool reactToTransformChangeInJob() { return FALSE; }
 
 	/** R1, smooth motion (W3DSmoothMotion.h), the client's render pass only: take the transform this
 		module's render object holds after a new logic tick, show a blend of the last two before the scene
@@ -163,6 +169,7 @@ class TracerDrawInterface
 {
 public:
 	virtual void setTracerParms(Real speed, Real length, Real width, const RGBColor& color, Real initialOpacity) = 0;
+	virtual void setTracerReach(Real distance) { }	///< muzzle to target, called at fire time right after setTracerParms
 };
 
 //-------------------------------------------------------------------------------------------------
@@ -214,6 +221,9 @@ public:
 	virtual void notifyDrawModuleDependencyCleared( ) = 0; ///< if you were waiting for something before you drew, it's ready now
 
 	virtual void setHidden(Bool h) = 0;
+	virtual void stopClientParticleSystems() = 0;		///< the fire and smoke of the model state it shows
+	virtual void leaveObject() = 0;									///< its object has gone and the model lies on as a wreck (Drawable::walkWreck)
+	virtual void returnToScene() = 0;								///< where the fog's ghost of a wreck's object had taken the model out of it
 	virtual void replaceModelConditionState(const ModelConditionFlags& a) = 0;
 	virtual void replaceIndicatorColor(Color color) = 0;
 	virtual Bool handleWeaponFireFX(WeaponSlotType wslot, Int specificBarrelToUse, const FXList* fxl, Real weaponSpeed, const Coord3D* victimPos, Real damageRadius) = 0;

@@ -52,8 +52,41 @@ class ViewLocation;
 class Thing;
 class Waypoint;
 class LookAtTranslator;
+struct RememberedStructure;
 enum FilterModes : Int;			// CommandXlat.h; named in the virtuals below before any definition is seen
 enum FilterTypes : Int;
+
+// The wheel's reach, as multiples of the map's own numbers: it may go this far past the map's maximum
+// camera height, and this far under GameData.ini's MinCameraHeight towards the ground.  Both were the
+// only limits the game had; the launcher's -cameraZoomOut/-cameraZoomIn scale them, and these are what
+// "100%" means there and what an absent switch keeps.  The 1.25 is the closest floor the owner settled
+// on after a 2026-11-22 look at six stills (MinCameraHeight 120 becomes 150); it was 0.75, a floor of 90.
+#define VIEW_ZOOM_OUT_LIMIT_FACTOR (2.9f)
+#define VIEW_CLOSEST_ZOOM_FACTOR (1.25f)
+
+/** A manual zoom ceiling after the launcher's cap: {@code gameLimit} - what that input could reach
+ * before the cap existed - scaled by the percentage, but never under {@code mapFraming}, the height the
+ * map opens at.  A cap tighter than its author's framing would cut into the view the map was built
+ * around, and 0 (no switch) keeps the game's own. */
+inline Real View_zoomCeilingFor( Real gameLimit, Real mapFraming, Real percent )
+{
+	if( percent <= 0.0f )
+		return gameLimit;
+	const Real scaled = gameLimit * percent / 100.0f;
+	return scaled > mapFraming ? scaled : mapFraming;
+}
+
+/** The closest above ground the wheel may reach: GameData.ini's MinCameraHeight times 1.25, divided by
+ * the launcher's -cameraZoomIn percentage - 200 is twice as close, 50 half as close - and 0 keeps the
+ * game's own.  A divisor because the player's question is how close they may get, and a larger
+ * number there should mean closer, not further. */
+inline Real View_zoomInLimitFor( Real minCameraHeight, Real percent )
+{
+	const Real gameLimit = minCameraHeight * VIEW_CLOSEST_ZOOM_FACTOR;
+	if( percent <= 0.0f )
+		return gameLimit;
+	return gameLimit * 100.0f / percent;
+}
 
 // ------------------------------------------------------------------------------------------------
 // ------------------------------------------------------------------------------------------------
@@ -129,6 +162,9 @@ public:
 	/// pick drawable given the screen pixel coords.  If force attack, picks bridges as well.
 	virtual Drawable *pickDrawable( const ICoord2D *screen, Bool forceAttack, PickType pickType ) = 0;
 
+	/// the building whose picture in the fog is under these pixel coords (FogOrder.h); FALSE for none
+	virtual Bool pickRememberedStructure( const ICoord2D *screen, RememberedStructure *remembered ) { return FALSE; }
+
 	/// all drawables in the 2D screen region will call the 'callback'
 	virtual Int iterateDrawablesInRegion( IRegion2D *screenRegion,
 																				Bool (*callback)( Drawable *draw, void *userData ),
@@ -157,6 +193,7 @@ public:
 	virtual void moveCameraAlongWaypointPath(Waypoint *way, Int frames, Int shutter, Bool orient, Real easeIn, Real easeOut) { }
 	virtual Bool isCameraMovementFinished( void ) { return TRUE; }
 	virtual Bool isCameraMoving( void ) { return FALSE; }						///< a scripted move, zoom, pitch or rotation under way (LogicThread::ClientBlock)
+        virtual Bool isCameraInputLocked( void ) const;                                 ///< the script or a cinematic owns the camera: player input must not move it
 	virtual Bool isCameraMotionBlurring( void ) { return FALSE; }		///< an in or out motion blur, which isCameraMovementFinished counts as finished
 	virtual void cameraModFinalZoom(Real finalZoom, Real easeIn, Real easeOut){}; ///< Final zoom for current camera movement.
 	virtual void cameraModRollingAverage(Int framesToAverage){}; ///< Number of frames to average movement for current camera movement.
@@ -210,6 +247,14 @@ public:
 	/// the zoom range the user's own pinch may reach; see View.cpp's ZOOM_STEP_HEIGHT
 	virtual Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; }
 	virtual Real getMinHeightAboveGround() const { return m_minHeightAboveGround; }
+	/// The furthest above ground this match's wheel may reach, after the launcher's camera cap;
+	/// the map's own framing can raise it, never the cap lower.
+	virtual Real getZoomOutLimit( void ) const { return View_zoomCeilingFor( m_maxHeightAboveGround * VIEW_ZOOM_OUT_LIMIT_FACTOR, m_maxHeightAboveGround, m_zoomOutPercent ); }
+	/// The furthest the touch pinch may reach, under the same cap.  Its own ceiling is the map's, not
+	/// the wheel's 2.9 times it, so the phone keeps the reach it had before the cap existed.
+	virtual Real getTouchZoomOutLimit( void ) const { return View_zoomCeilingFor( m_maxHeightAboveGround, m_maxHeightAboveGround, m_zoomOutPercent ); }
+	virtual Real getZoomOutPercent( void ) const { return m_zoomOutPercent; }	///< the launcher's -cameraZoomOut; 0 is the game's own
+	virtual Real getZoomInPercent( void ) const { return m_zoomInPercent; }		///< the launcher's -cameraZoomIn; 0 is the game's own
 	virtual void setHeightAboveGround(Real z) { m_heightAboveGround = z; }
 	virtual void zoomIn( Real steps = 1.0f );														///< Zoom in, closer to the ground, limit to min
 	virtual void zoomOut( Real steps = 1.0f );													///< Zoom out, farther away from the ground, limit to max
@@ -233,6 +278,9 @@ public:
 
   Bool worldToScreen( const Coord3D *w, ICoord2D *s ) { return worldToScreenTriReturn( w, s ) == WTS_INSIDE_FRUSTUM; }	///< Transform world coordinate "w" into screen coordinate "s"
   virtual WorldToScreenReturn worldToScreenTriReturn(const Coord3D *w, ICoord2D *s ) = 0; ///< Like worldToScreen(), but with a more informative return value
+	/** Where a world point stands on the screen, unrounded, and how many pixels a world unit square to the
+		* camera spans there.  FALSE for a point the camera cannot see past its clip planes. */
+	virtual Bool worldToScreenScaled( const Coord3D &world, Coord2D *pixel, Real *pixelsPerUnit ) = 0;
 	virtual void screenToWorld( const ICoord2D *s, Coord3D *w ) = 0;										///< Transform screen coordinate "s" into world coordinate "w"
 	/// Transform a screen coord to a point on the 3D terrain.  FALSE when the ray reaches no ground,
 	/// which happens whenever the pixel is above the horizon; world is still filled in, with the
@@ -335,6 +383,8 @@ protected:
 
 	Real m_maxHeightAboveGround;
 	Real m_minHeightAboveGround;
+	Real m_zoomOutPercent;		///< the launcher's -cameraZoomOut percentage of the game's own furthest zoom; 0 is the game's own
+	Real m_zoomInPercent;		///< the launcher's -cameraZoomIn percentage of the game's own closest zoom; 0 is the game's own
 	Real m_zoom;																								///< Current zoom value
 	Real m_heightAboveGround;																		///< User's desired height above ground
 	Bool m_zoomLimited;																					///< Camera restricted in zoom height
@@ -405,13 +455,11 @@ class ViewLocation
 };
 
 // CAMERA HEADING QUANTIZATION ////////////////////////////////////////////////////////////////////
-// SnapCameraRotateTo45 keeps the camera heading on the eighths.  Free functions rather than View
+// Ctrl held keeps the camera heading on the eighths.  Free functions rather than View
 // methods so the arithmetic can be tested without a View, and so the keyboard rotate and the
 // middle-drag rotate share exactly one copy of it.
 extern Real View_snapAngleToEighth( Real angle );					///< nearest multiple of 45 degrees
 extern Real View_stepAngleByEighths( Real angle, Int steps );	///< snap, then move that many eighths
-/// does a camera turn step by eighths right now: Ctrl held always does, else Shift flips the option
-extern Bool View_cameraTurnSnaps( Bool snapOption, Bool shift, Bool ctrl );
 
 // EXTERNALS //////////////////////////////////////////////////////////////////////////////////////
 extern View *TheTacticalView;		///< the main tactical interface to the game world
