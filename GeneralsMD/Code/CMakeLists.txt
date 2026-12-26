@@ -1760,8 +1760,10 @@ if(ZH_PLATFORM_POSIX)
   add_library(posixd3d9 STATIC ${POSIXD3D9_SOURCES}
     ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Source/W3DDevice/GameClient/ParticleGpuShader.cpp)
   set_target_properties(posixd3d9 PROPERTIES CXX_STANDARD 17)
+  # ${WW}/WWLib for zhio.h: SdlGpuFrame.cpp reaches Common/EarlyOptions.h through SdlPresentScale.h,
+  # and EarlyOptions.h opens Options.ini with zh_fopen before the engine exists.
   target_include_directories(posixd3d9 PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include ${WW}/WWLib)
   # A3: with a window the device draws through SDL3 GPU, and compiles its own small programs (the gamma
   # pass) the way the generated ones are compiled.
   target_link_libraries(posixd3d9 PRIVATE SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex postprocess)
@@ -1815,8 +1817,10 @@ if(ZH_PLATFORM_POSIX)
     ${ZH_POSIX_RENDER_DIR}/GlesWaterFactories.cpp)
     add_library(gles_backend STATIC ${GLSE_BACKEND_SOURCES})
     set_target_properties(gles_backend PROPERTIES CXX_STANDARD 17)
+    # ${WW}/WWLib for zhio.h, as posixd3d9: GlesDevice9.cpp reaches Common/EarlyOptions.h through
+    # SdlPresentScale.h.
     target_include_directories(gles_backend PUBLIC ${ZH_POSIX_D3D9_INCLUDE}
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include)
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngineDevice/Include ${GE}/Include ${WW}/WWLib)
     target_compile_definitions(gles_backend PUBLIC ZH_RENDERER_GLES_ONLY=1 ANDROID_RENDERER_BACKEND=GLES)
     target_link_libraries(gles_backend PUBLIC SDL3::SDL3-static sdl3shadercompile engineshader ffshader ffvertex)
     if(ZH_PLATFORM_ANDROID)
