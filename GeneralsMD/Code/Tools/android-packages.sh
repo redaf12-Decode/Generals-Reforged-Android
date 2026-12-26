@@ -63,6 +63,19 @@ fi
 [ -d "$BUILD_DIR" ] || fail "Build directory not found: $BUILD_DIR"
 [ -n "$OUT_DIR" ] || fail "--out <dir> required"
 
+# Absolute from here on.  The script changes into android/ for Gradle before it hashes the build
+# tree and reads the engine's ELF Build ID, and a relative --build (or --extra-engine-library) would
+# stop resolving at that point: readelf would fail on a missing file with its message discarded, and
+# the pipeline would abort the script with no explanation.
+BUILD_DIR=$(cd "$BUILD_DIR" && pwd)
+if (( ${#EXTRA_ENGINE_LIBRARIES[@]} > 0 )); then
+    for i in "${!EXTRA_ENGINE_LIBRARIES[@]}"; do
+        extra="${EXTRA_ENGINE_LIBRARIES[$i]}"
+        [[ -f "$extra" ]] || fail "extra engine library not found: $extra"
+        EXTRA_ENGINE_LIBRARIES[$i]="$(cd "$(dirname "$extra")" && pwd)/$(basename "$extra")"
+    done
+fi
+
 # The build tree is the renderer capability.  A stale or mixed tree must not be packaged behind a
 # Gradle BuildConfig that names a different renderer.
 CMAKE_CACHE="$BUILD_DIR/CMakeCache.txt"

@@ -153,6 +153,8 @@ if probe.index("supportsBackend(this, backend)") > probe.index("super.onCreate")
     sys.exit(1)
 need(engine, 'Graphics_Backend_Validate', "SdlGameEngine does not validate the requested backend")
 need(packages, 'ANDROID_RENDERER_BACKEND', "android-packages.sh does not read the CMake backend")
+need(packages, 'BUILD_DIR=$(cd "$BUILD_DIR" && pwd)',
+     "android-packages.sh keeps a relative build tree across its cd into android/")
 need(packages, 'renderer-identity.txt', "android-packages.sh does not package a renderer identity")
 need(packages, 'zh-renderer=', "android-packages.sh does not verify the native marker")
 
