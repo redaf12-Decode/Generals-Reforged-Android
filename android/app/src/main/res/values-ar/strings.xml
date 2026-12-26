@@ -239,6 +239,11 @@
 
     <!-- الصفحة الرئيسية: زر تشغيل اللعبة هو أول عنصر فيها. -->
     <string name="home_play_title">اللعب</string>
+    <string name="home_launch_options_title">خيارات التشغيل</string>
+    <string name="home_quick_start_label">بدء سريع</string>
+    <string name="home_quick_start_body">تخطّي خريطة الواجهة وحركة النوافذ عند الإقلاع (-quickstart).</string>
+    <string name="home_skip_intro_label">تخطّي فيديوهات البداية</string>
+    <string name="home_skip_intro_body">الانتقال مباشرةً إلى القائمة دون شعار أو فيديو افتتاحي (-nologo).</string>
 
     <!-- صفحة المساعدة: معلومات التطبيق وطريقة اختيار مجلد اللعبة وسجلات الأخطاء. -->
     <string name="help_about_title">حول التطبيق</string>

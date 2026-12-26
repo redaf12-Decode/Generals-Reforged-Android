@@ -178,6 +178,10 @@ internal fun LauncherScreen(
     onCameraZoomOutChange: (Int) -> Unit = {},
     onCameraZoomInChange: (Int) -> Unit = {},
     onTestGraphics: (String) -> Unit = {},
+    quickStart: Boolean = false,
+    skipIntro: Boolean = false,
+    onQuickStartChange: (Boolean) -> Unit = {},
+    onSkipIntroChange: (Boolean) -> Unit = {},
     touchButtonsEnabled: Boolean = false,
     toolboxEnabled: Boolean = false,
     onTouchButtonsChange: (Boolean) -> Unit = {},
@@ -346,6 +350,10 @@ internal fun LauncherScreen(
                             onClearFolder = { confirmingClear = true },
                             update = publishedRelease,
                             onUpdateDownload = onUpdateDownload,
+                            quickStart = quickStart,
+                            skipIntro = skipIntro,
+                            onQuickStartChange = onQuickStartChange,
+                            onSkipIntroChange = onSkipIntroChange,
                         )
 
                         LauncherDestination.ONLINE -> OnlinePage(

@@ -291,6 +291,11 @@
 
     <!-- The Home page. The launch action is the first thing on it. -->
     <string name="home_play_title">Play</string>
+    <string name="home_launch_options_title">Launch options</string>
+    <string name="home_quick_start_label">Quick start</string>
+    <string name="home_quick_start_body">Skip the shell map and window animation (-quickstart).</string>
+    <string name="home_skip_intro_label">Skip intro videos</string>
+    <string name="home_skip_intro_body">Go straight to the menu, with no logo and no opening video (-nologo).</string>
 
     <!-- The Help page: the application's own information, how the game folder is chosen, and the
          error logs. The system requirements moved to the Advanced options page. -->

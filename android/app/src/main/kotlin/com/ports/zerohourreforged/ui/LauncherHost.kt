@@ -40,6 +40,7 @@ import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GameOptionsFile
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.GraphicsSettings
+import com.ports.zerohourreforged.LaunchOptions
 import com.ports.zerohourreforged.OnlineAccountFile
 import com.ports.zerohourreforged.OnlineSignInActivity
 import com.ports.zerohourreforged.R
@@ -147,6 +148,10 @@ class LauncherHost(
     private var graphicsCameraZoomOut by mutableStateOf(GraphicsSettings.cameraZoomOut(activity))
     private var graphicsCameraZoomIn by mutableStateOf(GraphicsSettings.cameraZoomIn(activity))
     private var graphicsResults by mutableStateOf(readGraphicsResults(activity))
+
+    /** The Home page's launch switches, read from the store the game reads when it builds its argv. */
+    private var quickStart by mutableStateOf(LaunchOptions.quickStart(activity))
+    private var skipIntro by mutableStateOf(LaunchOptions.skipIntro(activity))
 
     /** The backend whose test is in flight, or null.  Set here so the row says "testing" at once. */
     private var graphicsTesting by mutableStateOf<String?>(null)
@@ -325,6 +330,10 @@ class LauncherHost(
                     onCameraZoomOutChange = ::onCameraZoomOutChange,
                     onCameraZoomInChange = ::onCameraZoomInChange,
                     onTestGraphics = ::onTestGraphics,
+                    quickStart = quickStart,
+                    skipIntro = skipIntro,
+                    onQuickStartChange = ::onQuickStartChange,
+                    onSkipIntroChange = ::onSkipIntroChange,
                     error = errorMessage,
                     onDismissError = { errorMessage = null },
                     rationale = rationaleMessage,
@@ -487,6 +496,20 @@ class LauncherHost(
         val percent = CameraLimits.normaliseZoomIn(value)
         GraphicsSettings.setCameraZoomIn(activity, percent)
         graphicsCameraZoomIn = percent
+    }
+
+    /**
+     * The Home page's switches: stored for the next start, like the camera rows, because the engine
+     * reads both while it parses its command line. No Activity callback and no restart are needed.
+     */
+    private fun onQuickStartChange(value: Boolean) {
+        LaunchOptions.setQuickStart(activity, value)
+        quickStart = value
+    }
+
+    private fun onSkipIntroChange(value: Boolean) {
+        LaunchOptions.setSkipIntro(activity, value)
+        skipIntro = value
     }
 
     private fun onTestGraphics(value: String) {

@@ -535,14 +535,19 @@ public class NativeActivity extends GeneralsSdlActivity {
         // engine's -cameraZoomOut/-cameraZoomIn only when the player moved a row off the game's own 100%.
         int cameraZoomOut = GraphicsSettings.cameraZoomOut(this);
         int cameraZoomIn = GraphicsSettings.cameraZoomIn(this);
+        // The Home page's checkboxes, read here for the same reason: the engine reads both switches
+        // while it parses its command line, long before it has a view a running session could change.
+        boolean quickStart = LaunchOptions.quickStart(this);
+        boolean skipIntro = LaunchOptions.skipIntro(this);
         String[] arguments = LaunchArguments.forEngine(extra, rootPath, generalsPath, resolution,
-                cameraZoomOut, cameraZoomIn);
+                cameraZoomOut, cameraZoomIn, quickStart, skipIntro);
         Log.i(TAG, "getArguments: " + arguments.length + " argument(s) for SDL, -root="
                 + LaunchArguments.hasRootOption(arguments) + ", folder=" + rootPath
                 + ", -generals=" + LaunchArguments.hasGeneralsOption(arguments)
                 + ", -online=" + LaunchArguments.hasOnlineOption(arguments)
                 + ", resolution=" + resolution
-                + ", camera=" + cameraZoomOut + "%/" + cameraZoomIn + "%");
+                + ", camera=" + cameraZoomOut + "%/" + cameraZoomIn + "%"
+                + ", quickstart=" + quickStart + ", nologo=" + skipIntro);
         // Building SDL's arguments proves only that Java is handing strings over.  It is recorded as
         // its own stage, never as RUNNING: the engine has not been entered yet.
         startupMark(GameRunJournal.SDL_ARGUMENTS_READY, "-root=" + rootPath);

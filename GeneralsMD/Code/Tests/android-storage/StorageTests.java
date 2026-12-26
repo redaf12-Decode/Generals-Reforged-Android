@@ -411,6 +411,33 @@ public final class StorageTests {
                         + "-yres, auto, -cameraZoomOut, 300, -cameraZoomIn, 50]"),
                 Arrays.toString(cameraClamped));
 
+        // The Home page's two checkboxes: bare switches that follow the camera, each only when on.
+        String[] switches = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT, true, true);
+        check("the Home page switches follow the camera as -quickstart -nologo",
+                Arrays.toString(switches).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto, "
+                        + "-quickstart, -nologo]"),
+                Arrays.toString(switches));
+
+        String[] quickOnly = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT, true, false);
+        check("Quick start alone adds only -quickstart",
+                Arrays.toString(quickOnly).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto, "
+                        + "-quickstart]"),
+                Arrays.toString(quickOnly));
+
+        String[] bothOff = LaunchArguments.forEngine(null, "/games/Zero Hour", null, "auto",
+                CameraLimits.DEFAULT, CameraLimits.DEFAULT, false, false);
+        check("both checkboxes off leave the command line unchanged",
+                Arrays.toString(bothOff).equals("[-root, /games/Zero Hour, -xres, auto, -yres, auto]"),
+                Arrays.toString(bothOff));
+
+        String[] developerSwitch = LaunchArguments.forEngine("-quickstart", "/games/Zero Hour", null,
+                "auto", CameraLimits.DEFAULT, CameraLimits.DEFAULT, true, false);
+        check("a developer's own -quickstart wins over the checkbox",
+                Collections.frequency(Arrays.asList(developerSwitch), "-quickstart") == 1,
+                Arrays.toString(developerSwitch));
+
         // The Online page's start: the engine dials this address and opens its own login screen, so
         // the two switches are what make the online screens reach a service at all.
         String online = LaunchArguments.onlineSwitches("eu1.zerohour.gg", 7000);
