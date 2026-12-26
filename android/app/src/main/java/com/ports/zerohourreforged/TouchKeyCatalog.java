@@ -79,9 +79,11 @@ final class TouchKeyCatalog {
      * GeneralsX @bugfix Android touch editor 05/11/2026 Keys the picker must not offer as a
      * button's primary key, because injecting them through onNativeKeyDown skips the system
      * handling they exist for and would fight the OS rather than the game: Home and Recents
-     * (the launcher), Power, the volume rocker, mute, and the call keys. Escape covers "the key
-     * that opens the pause menu" -- SDL maps the phone's Back gesture to KEY_ESC already
-     * (SDL3Keyboard.cpp), so nothing is lost by refusing KEYCODE_BACK here.
+     * (the launcher), Power, the volume rocker, mute, and the call keys. Back is here for the
+     * same reason: it is the system's navigation key, and NativeActivity turns it into the
+     * game's Escape instead of letting a button inject a keycode the OS would otherwise consume.
+     * Escape is deliberately still offered -- it is the game's own pause/cancel key, and the
+     * on-screen ESC button is how a player opens the quit menu without a hardware key.
      */
     private static final int[] UNSAFE_STANDALONE = {
         KeyEvent.KEYCODE_HOME,        // 3
@@ -110,16 +112,16 @@ final class TouchKeyCatalog {
             list.add(new Entry(code, String.valueOf((char) ('0' + code - KeyEvent.KEYCODE_0)),
                 GROUP_DIGIT));
         }
-        // The nine modifier entries the editor offers. The sided ones are what a player picks
-        // when a game shortcut distinguishes them; the unsided ones are the common case and are
-        // resolved to a physical side by modifierKeyCode().
-        list.add(new Entry(KeyEvent.KEYCODE_CTRL_LEFT, "Ctrl", GROUP_MODIFIER));
+        // The six modifier entries the editor offers. A modifier used as a button's primary key is
+        // always a physical side: "L-Ctrl" and "R-Ctrl" are different keys, and a button that
+        // needs either presses it directly. The unsided Ctrl/Alt/Shift are modifier flags on
+        // ButtonSpec.modifiers, resolved to the left side by modifierKeyCode() when combined with
+        // another key; they are not primary keys here, so the picker never shows two entries that
+        // press the same keycode. The action menu's Ctrl/Shift/Alt rows are those flags.
         list.add(new Entry(KeyEvent.KEYCODE_CTRL_LEFT, "L-Ctrl", GROUP_MODIFIER));
         list.add(new Entry(KeyEvent.KEYCODE_CTRL_RIGHT, "R-Ctrl", GROUP_MODIFIER));
-        list.add(new Entry(KeyEvent.KEYCODE_ALT_LEFT, "Alt", GROUP_MODIFIER));
         list.add(new Entry(KeyEvent.KEYCODE_ALT_LEFT, "L-Alt", GROUP_MODIFIER));
         list.add(new Entry(KeyEvent.KEYCODE_ALT_RIGHT, "R-Alt", GROUP_MODIFIER));
-        list.add(new Entry(KeyEvent.KEYCODE_SHIFT_LEFT, "Shift", GROUP_MODIFIER));
         list.add(new Entry(KeyEvent.KEYCODE_SHIFT_LEFT, "L-Shift", GROUP_MODIFIER));
         list.add(new Entry(KeyEvent.KEYCODE_SHIFT_RIGHT, "R-Shift", GROUP_MODIFIER));
 

@@ -326,10 +326,11 @@ Bool SdlGameEngine::createWindow( void )
 	if (!m_request.windowed)
 		SDL_SetHint( SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0" );
 #ifdef __ANDROID__
-	// Back is the game's Escape (SdlInput.cpp), not the activity's own close.  And the loop runs on in the
-	// background, where serviceWindowsOS pauses what may pause and slows the rest: blocked inside SDL's pump,
-	// a network match would stop answering its peers.
-	SDL_SetHint( SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1" );
+	// Back is the game's Escape, routed by NativeActivity.onBackPressed: it injects KEY_ESCAPE so the
+	// engine's normal cancel/quit-menu path runs.  The trap is deliberately not set, or the
+	// platform would swallow Back before the activity sees it.  And the loop runs on in the
+	// background, where serviceWindowsOS pauses what may pause and slows the rest: blocked inside
+	// SDL's pump, a network match would stop answering its peers.
 	SDL_SetHint( SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0" );
 #endif
 

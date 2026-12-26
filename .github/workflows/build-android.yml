@@ -263,6 +263,16 @@ jobs:
           # run held to the profile without -touch.
           bash GeneralsMD/Code/Tests/run_phone_options_test.sh 2>&1 | tee logs/host/phone-option-tests.log
 
+      - name: Run the Android Back/ESC host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # Back must reach the engine as Escape (NativeActivity injects KEY_ESCAPE, the manifest
+          # disables the callback API, the engine does not trap Back), and the touch catalog must
+          # offer one entry per physical key.  Both are source pins; no device or JDK needed.
+          bash GeneralsMD/Code/Tests/run_android_back_test.sh 2>&1 | tee logs/host/android-back-tests.log
+
       - name: Run the camera limit host tests
         shell: bash
         run: |

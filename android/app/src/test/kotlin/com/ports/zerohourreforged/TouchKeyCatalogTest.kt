@@ -19,6 +19,8 @@
 package com.ports.zerohourreforged
 
 import android.view.KeyEvent
+import java.util.HashSet
+import java.util.List
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -74,6 +76,67 @@ class TouchKeyCatalogTest {
         for (group in 0 until TouchKeyCatalog.GROUP_COUNT) {
             assertTrue("group $group", TouchKeyCatalog.group(group).isNotEmpty())
         }
+    }
+
+    @Test
+    fun noTwoCatalogEntriesShareAKeyCode() {
+        // The picker is a grid of keycodes, not of labels.  Two entries with one keycode would
+        // let a player pick "Ctrl" or "L-Ctrl" and get the same button with a different caption,
+        // so the catalog is one entry per physical key.
+        val codes = HashSet<Int>()
+        for (entry in TouchKeyCatalog.all()) {
+            assertTrue("duplicate keycode " + entry.keyCode + " (" + entry.name + ")",
+                codes.add(entry.keyCode))
+        }
+    }
+
+    @Test
+    fun theModifierTabOffersEachPhysicalSideOnce() {
+        val modifiers = TouchKeyCatalog.group(TouchKeyCatalog.GROUP_MODIFIER)
+        assertEquals(6, modifiers.size)
+        assertEquals(KeyEvent.KEYCODE_CTRL_LEFT, namedCode(modifiers, "L-Ctrl"))
+        assertEquals(KeyEvent.KEYCODE_CTRL_RIGHT, namedCode(modifiers, "R-Ctrl"))
+        assertEquals(KeyEvent.KEYCODE_ALT_LEFT, namedCode(modifiers, "L-Alt"))
+        assertEquals(KeyEvent.KEYCODE_ALT_RIGHT, namedCode(modifiers, "R-Alt"))
+        assertEquals(KeyEvent.KEYCODE_SHIFT_LEFT, namedCode(modifiers, "L-Shift"))
+        assertEquals(KeyEvent.KEYCODE_SHIFT_RIGHT, namedCode(modifiers, "R-Shift"))
+        // The unsided names are modifier flags (ButtonSpec.modifiers), resolved to the left side by
+        // modifierKeyCode(); they must not occupy a picker cell next to their left twin.
+        assertFalse(hasName(modifiers, "Ctrl"))
+        assertFalse(hasName(modifiers, "Alt"))
+        assertFalse(hasName(modifiers, "Shift"))
+    }
+
+    private fun namedCode(entries: List<TouchKeyCatalog.Entry>, name: String): Int {
+        for (entry in entries) {
+            if (entry.name == name) {
+                return entry.keyCode
+            }
+        }
+        throw AssertionError("no catalog entry named $name")
+    }
+
+    private fun hasName(entries: List<TouchKeyCatalog.Entry>, name: String): Boolean {
+        for (entry in entries) {
+            if (entry.name == name) {
+                return true
+            }
+        }
+        return false
+    }
+
+    @Test
+    fun anOldLayoutWithAnUnsidedModifierStillKeepsItsKey() {
+        // A layout saved before the picker stopped offering the unsided names carries "Ctrl" with
+        // KEYCODE_CTRL_LEFT.  Reading it must keep that key and label rather than drop the button
+        // or remap it to the right side.
+        val spec = TouchControlConfig.readButton(
+            org.json.JSONObject("""{"label":"Ctrl","key":""" + KeyEvent.KEYCODE_CTRL_LEFT
+                    + ",\"modifiers\":0,\"x\":0.5,\"y\":0.5}"),
+        )
+        assertNotNull(spec)
+        assertEquals(KeyEvent.KEYCODE_CTRL_LEFT, spec!!.keyCode)
+        assertEquals("Ctrl", spec.label)
     }
 
     @Test

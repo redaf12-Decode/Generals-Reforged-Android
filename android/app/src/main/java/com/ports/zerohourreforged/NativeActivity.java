@@ -18,6 +18,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.SurfaceHolder;
 import android.view.View;
 import android.view.Window;
@@ -83,6 +84,9 @@ public class NativeActivity extends GeneralsSdlActivity {
     private boolean surfaceReady;
     private boolean destroyed;
 
+    /** Set while the synthetic Escape for a system Back is down, so its up always follows. */
+    private boolean escapeKeyDown;
+
     private boolean claimedGameStart;
 
     /**
@@ -121,6 +125,23 @@ public class NativeActivity extends GeneralsSdlActivity {
     private volatile boolean startupHandoffDone;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable skeletonFallback = this::removeSkeletonNow;
+
+    /**
+     * The up half of the Escape that onBackPressed injects. It is posted, not called inline, so
+     * the engine's keyboard poll sees the down and the up in different frames, exactly as an
+     * on-screen tap's TAP_HOLD_MS hold does. A Back pressed again while the key is still down is
+     * ignored instead of queueing a duplicate down behind a held key; the first Back has already
+     * acted, and the next press after the up goes through.
+     */
+    private final Runnable escapeKeyUp = new Runnable() {
+        @Override
+        public void run() {
+            escapeKeyDown = false;
+            if (!destroyed && !isFinishing()) {
+                SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
+            }
+        }
+    };
 
     /**
      * The audio focus listener, held here so the controller's weak reference has an owner. The
@@ -593,6 +614,47 @@ public class NativeActivity extends GeneralsSdlActivity {
         Log.i(TAG, "NativeActivity.onRestart");
     }
 
+    /**
+     * The phone's Back is the game's Escape: it opens or closes the pause/quit menu, and the
+     * menu's Exit leaves the game.  SDL's TRAP_BACK_BUTTON would otherwise swallow the key before
+     * the engine sees it, and the stock activity would finish the game instead.  Inject the same
+     * ESC the on-screen ESC button sends, so the engine runs its normal "cancel, then toggle the
+     * quit menu" path on every screen. The manifest turns off the OnBackInvokedCallback API, so
+     * this override is the one the platform calls; with the new API left on, a callback would
+     * have to be registered instead and this method would be bypassed.
+     */
+    @Override
+    public void onBackPressed() {
+        sendEscapeToGame();
+    }
+
+    private void sendEscapeToGame() {
+        // Before the engine is running there is no keyboard poll to receive the event; after it
+        // has been destroyed or the activity is finishing there is nothing to send it to.
+        if (mBrokenLibraries || destroyed || isFinishing() || !resumed || !engineRunning) {
+            return;
+        }
+        if (escapeKeyDown) {
+            // A second Back inside the tap's hold would be a duplicate down behind the first,
+            // which the engine may read as a repeat instead of a new press.  The first Back has
+            // already acted; wait for its up and let the next press through.
+            return;
+        }
+        uiHandler.removeCallbacks(escapeKeyUp);
+        SDLActivity.onNativeKeyDown(KeyEvent.KEYCODE_ESCAPE);
+        escapeKeyDown = true;
+        uiHandler.postDelayed(escapeKeyUp, TouchKeyPresser.TAP_HOLD_MS);
+    }
+
+    /** Pauses and teardown must not leave a synthetic key held: the engine would read it as stuck. */
+    private void releaseEscapeKey() {
+        uiHandler.removeCallbacks(escapeKeyUp);
+        if (escapeKeyDown && !destroyed && !isFinishing()) {
+            SDLActivity.onNativeKeyUp(KeyEvent.KEYCODE_ESCAPE);
+        }
+        escapeKeyDown = false;
+    }
+
     @Override
     protected void onResume() {
         // RESUME says the activity is coming to the front; super.onResume is what starts SDL's
@@ -627,6 +689,9 @@ public class NativeActivity extends GeneralsSdlActivity {
     @Override
     protected void onPause() {
         resumed = false;
+        // A Back pressed a moment ago must not still be down when the game stops: the engine
+        // would keep reading it as held and pause or open the wrong screen on resume.
+        releaseEscapeKey();
         // PAUSED is a statement about a session that was running.  Before the engine reports it,
         // a pause is just a stage of the start-up and must not be recorded as if it had run.
         if (engineRunning && !startupFailed && !isFinishing()) {
@@ -660,6 +725,7 @@ public class NativeActivity extends GeneralsSdlActivity {
         journal(GameRunJournal.DESTROYED, "onDestroy finishing=" + isFinishing()
                 + " engineRunning=" + engineRunning + " startupFailed=" + startupFailed
                 + " pid=" + android.os.Process.myPid());
+        releaseEscapeKey();
         releaseTouchKeys();
         dismissStartupSkeleton();
         if (audioFocus != null) {

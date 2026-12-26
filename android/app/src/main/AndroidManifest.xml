@@ -191,6 +191,10 @@
           Its theme is the fullscreen game theme, named here rather than inherited from
           <application>, so a change to the application default can never put a presentation window
           (and its system bars) behind the SDL surface.  ThemeContractTest enforces that.
+
+          It also turns off the OnBackInvokedCallback API, so NativeActivity.onBackPressed - which
+          turns the phone's Back into the game's Escape - is the method the platform calls.  With
+          that API left on, the platform would bypass the override and finish the activity instead.
         -->
         <activity
             android:name="com.ports.zerohourreforged.NativeActivity"
@@ -201,7 +205,8 @@
             android:launchMode="singleTop"
             android:process=":game"
             android:exported="true"
-            android:resizeableActivity="false" />
+            android:resizeableActivity="false"
+            android:enableOnBackInvokedCallback="false" />
 
         <!-- The launcher's graphics test.  An SDLActivity of its own, in its own process so it can
              never collide with a running game: SDL_main runs the probe and returns, and the
