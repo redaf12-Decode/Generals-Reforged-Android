@@ -233,6 +233,18 @@ jobs:
           # front-buffer copy the Vulkan frame made every Present for a query no POSIX caller asks.
           bash GeneralsMD/Code/Tests/run_frame_limit_test.sh 2>&1 | tee logs/host/frame-limit-tests.log
 
+      - name: Run the frame pacing host tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p logs/host
+          # The picture cap's schedule, on a virtual clock and a model of the display: the grid at 30/60 on
+          # 60/90/120 Hz, the fractional tick over 100k pictures, a missed deadline, a rate change, a resume,
+          # uncapped, and a cap above the panel.  Then the wiring: the loop's wait is the pacer's and there is
+          # no second one, and both devices report how long their present blocked so the cap cannot wait on
+          # top of VSync.
+          bash GeneralsMD/Code/Tests/run_frame_pacing_test.sh 2>&1 | tee logs/host/frame-pacing-tests.log
+
       - name: Run the phone option host tests
         shell: bash
         run: |

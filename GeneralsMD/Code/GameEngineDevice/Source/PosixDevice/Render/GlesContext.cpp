@@ -386,11 +386,13 @@ bool GlesContext::Current() const
                 && SDL_GL_GetCurrentWindow() == Target;
 }
 
-void GlesContext::Swap()
+bool GlesContext::Swap()
 {
-        if (Target != NULL && Context != NULL) {
-                SDL_GL_SwapWindow(Target);
+        if (Target == NULL || Context == NULL) {
+                return false;
         }
+        SDL_GL_SwapWindow(Target);
+        return true;
 }
 
 void GlesContext::Set_VSync(bool vsync)

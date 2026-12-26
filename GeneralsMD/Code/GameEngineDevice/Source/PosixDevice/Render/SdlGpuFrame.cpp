@@ -19,6 +19,7 @@
 // The device's frame on SDL3 GPU (decision 7, phase A3a).  See SdlGpuFrame.h.
 
 #include "SdlGpuFrame.h"
+#include "Common/FramePacer.h"             // the present's block, so the cap does not wait on top of VSync
 #include "SdlGpuDepthFormat.h"
 #include "SdlPresentMode.h"
 #include "sdl3shadercompile.h"
@@ -1371,6 +1372,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 	if (Window != NULL && !Hold_Window()) {
 		// Android's background: no surface, so nothing to acquire.  The frame still runs, a
 		// network match's logic with it.
+		FramePacer_NoteNoPresent();
 		++NotShown;
 		++NotShownTotal;
 	} else if (Window != NULL) {
@@ -1386,7 +1388,8 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		// No texture (a minimised window) is not a failure: there is nothing to show this frame.
 		const Uint64 acquire_start = SDL_GetTicksNS();
 		const bool acquired = SDL_WaitAndAcquireGPUSwapchainTexture(commands, Window, &swapchain, &width, &height);
-		AcquireMs += (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
+		const double acquire_ms = (double)(SDL_GetTicksNS() - acquire_start) / 1.0e6;
+		AcquireMs += acquire_ms;
 		if (acquired && swapchain != NULL) {
 			if (SwapchainLostLogged) {
 				ZHF_LOG("SdlGpuFrame: swapchain restored\n");
@@ -1401,9 +1404,13 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 			}
 			ok = Present_Into(commands, swapchain, width, height, SDL_GetGPUSwapchainTextureFormat(GpuDevice, Window), ramp)
 				&& ok;
+			// The wait above is this backend's present block: with VSYNC it is the display's, and it is what
+			// tells the engine's pacer not to wait on top of it (Common/FramePacer.h).
+			FramePacer_NotePresent(acquire_ms);
 		} else {
 			// Nothing reaches the display and nothing waits for vsync, so this frame's time is not the
 			// display's pacing: the timing report says how many there were.
+			FramePacer_NoteNoPresent();
 			++NotShown;
 			++NotShownTotal;
 			if (!SwapchainLostLogged) {
@@ -1432,6 +1439,7 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 		}
 		const bool submitted = Submit_Offscreen(commands);
 		const bool presented = submitted && ok && DisplayTexture != NULL;
+		FramePacer_NoteNoPresent();	// an offscreen frame is not paced by a display
 		Finish_Ramp_Upload(presented);
 		End_Batch();
 		return presented;

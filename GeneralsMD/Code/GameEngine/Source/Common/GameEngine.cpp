@@ -53,7 +53,6 @@ extern "C" void AndroidRunStage(const char *state, const char *detail);
 #endif
 #include "Lib/Clock.h"
 #include <exception>
-#include <thread>		// the picture cap spins its last millisecond on std::this_thread::yield
 
 #include "Lib/WideCharFns.h"
 #include "Common/EarlyCommandLine.h"
@@ -91,6 +90,7 @@ extern "C" void AndroidCrashLogLine(const char *text);
 #include "Common/InstallFiles.h"
 #include "Common/OptionsCatalog.h"		// frameRateLimitForLevel, the picture cap's rate
 #include "Common/PictureRate.h"		// Picture_Rate_For: the one picture-rate rule, which both backends present at
+#include "Common/FramePacer.h"             // the wait that rule asks for: absolute deadlines, one authority, and its report
 #include "Common/PerfTimer.h"
 #include "Common/JobSystem.h"
 #include "Common/LogicThread.h"
@@ -4158,83 +4158,47 @@ static Int renderCapFramesPerSecond( Int logicFps )
 	return Picture_Rate_For( limit );
 }
 
-/* Hold the thread until the tick clock reads `deadline`.  A sleep cannot hit a point in time: Sleep(1)
-	 under a 1 ms timer period still ends anywhere up to 2 ms late, a whole eighth of a 144 Hz picture.
-	 So the wait sleeps to a millisecond short of it on a high resolution waitable timer (Windows 10
-	 1803 on; an older Windows gets the plain one), then yields the thread until the clock gets there. */
-#if defined(_WIN32) && !defined(CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-
-static void sleepForTicks( Int64 sleepTicks )
+/* The wait itself is Common/FramePacer's, which is where an absolute deadline on an exact grid, the
+         adaptive sleep and the missed-slot recovery live - and where they can be tested without a display
+         (Tests/test_frame_pacing.cpp).  Two things stay here because they are the engine's:
+           - the rate, which is renderCapFramesPerSecond above, the one picture-rate rule;
+           - the network.  The wait used to service the socket in millisecond slices, and it still does: a
+             network match reads and writes once a pass, so a wait that held every packet for what was left
+             of the picture cost srtt and run-ahead (up to 17 ms a hop at 60). */
+static void serviceNetworkDuringCapWait( void *context )
 {
-	const Int64 perSecond = Clock_Ticks_Per_Second();
-	if (sleepTicks > 0)
-	{
-#if defined(_WIN32)
-		static HANDLE timer = NULL;
-		if (timer == NULL)
-			timer = CreateWaitableTimerExW( NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS );
-		if (timer == NULL)
-			timer = CreateWaitableTimerW( NULL, TRUE, NULL );
-		LARGE_INTEGER due;
-		due.QuadPart = -(LONGLONG)( sleepTicks * 10000000 / perSecond );	// relative, in 100 ns
-		SetWaitableTimer( timer, &due, 0, NULL, NULL, FALSE );
-		WaitForSingleObject( timer, INFINITE );
-#else
-		std::this_thread::sleep_for( std::chrono::nanoseconds( sleepTicks * 1000000000 / perSecond ) );
-#endif
-	}
+        (void)context;
+        if (TheNetwork != NULL)
+                TheNetwork->serviceSockets();
 }
 
-static void waitForTicks( Int64 deadline )
+static void logFramePacingLine( const char *line )
 {
-	sleepForTicks( deadline - Clock_Ticks() - Clock_Ticks_Per_Second() / 1000 );
-	while (Clock_Ticks() < deadline)
-		std::this_thread::yield();
+        DEBUG_LOG(( "%s", line ));
 }
 
-/** Wait out what is left of this picture's share of a second, after the present and before the next
-	* pass reads the input.  The next deadline steps on from the last, so a picture that ran late is
-	* paid back by the next one's shorter wait; one more than a whole picture late starts the count again. */
+/** Wait out what is left of this picture's share of a second, after the present and before the next pass
+        * reads the input, and report the pacing when it is asked for (ZH_FRAME_PACING=1). */
 static void waitForRenderCap( Int logicFps )
 {
-	static Int64 s_nextPicture = 0;
-	static Int s_loggedCap = -1;
-	const Int fps = renderCapFramesPerSecond( logicFps );
-	if (fps != s_loggedCap)
-	{
-		DEBUG_LOG(( "RENDER CAP %d pictures a second%s\n", fps, fps == 0 ? " (none)" : "" ));
-		s_loggedCap = fps;
-	}
-	if (fps <= 0)
-	{
-		s_nextPicture = 0;
-		return;
-	}
-	const Int64 period = Clock_Ticks_Per_Second() / fps;
-	const Int64 now = Clock_Ticks();
-	if (s_nextPicture == 0 || now - s_nextPicture > period)
-		s_nextPicture = now;
-	else if (now < s_nextPicture)
-	{
-		/* A network game read and wrote its socket once a pass, so the cap's wait held every packet,
-			 acks too, for what was left of the picture: up to 17 ms a hop at 60, in the srtt and so in
-			 the run-ahead, and never seen by a -noFPSLimit measurement.  The wait goes in millisecond
-			 slices with the socket serviced between them (Network::serviceSockets), the first one as
-			 the wait begins, which announces the frame the pass just ran. */
-		if (TheNetwork != NULL)
-		{
-			const Int64 ms = Clock_Ticks_Per_Second() / 1000;
-			for (Int64 t = now; s_nextPicture - t > 2 * ms; t = Clock_Ticks())
-			{
-				TheNetwork->serviceSockets();
-				sleepForTicks( ms );
-			}
-		}
-		waitForTicks( s_nextPicture );
-	}
-	s_nextPicture += period;
+        static Bool s_logInstalled = FALSE;
+        static Int s_loggedCap = -1;
+        if (!s_logInstalled)
+        {
+                s_logInstalled = TRUE;
+                FramePacer_SetLog( logFramePacingLine );
+        }
+        const Int fps = renderCapFramesPerSecond( logicFps );
+        if (fps != s_loggedCap)
+        {
+                DEBUG_LOG(( "RENDER CAP %d pictures a second%s\n", fps, fps == 0 ? " (none)" : "" ));
+                s_loggedCap = fps;
+        }
+        zh_frame_pace::FramePaceService service = NULL;
+        if (TheNetwork != NULL)
+                service = serviceNetworkDuringCapWait;
+        FramePacer_WaitForNextPicture( fps, service, NULL );
+        FramePacer_Tick();
 }
 
 /** -----------------------------------------------------------------------------------------------

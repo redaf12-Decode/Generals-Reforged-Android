@@ -18,6 +18,7 @@
 #include "PosixResources9.h"
 #include "SdlConstants.h"
 #include "SdlDevice/Common/SdlSurfaceEvents.h"
+#include "Common/FramePacer.h"             // the present's block, reported so the cap does not wait on top of VSync
 #include "engineshader.h"
 
 #include <SDL3/SDL.h>
@@ -26,6 +27,7 @@
 #define GL_SCISSOR_BOX 0x0C10
 #endif
 
+#include <algorithm>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -4232,7 +4234,15 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
         ++PresentCount;
         FrameBackTarget = 0;
         FrameBackTargetKnown = false;
-        Gl.Swap();
+        const double swapCallStart = now_seconds();
+        const bool swapped = Gl.Swap();
+        // How long the swap itself blocked: for GLES with VSync on that is the wait for the display, and it is
+        // what tells the engine's pacer the display, not the cap, paces this picture (Common/FramePacer.h).
+        if (swapped) {
+                FramePacer_NotePresent(std::max(0.0, (now_seconds() - swapCallStart) * 1000.0));
+        } else {
+                FramePacer_NoteNoPresent();
+        }
         // The swap returned.  This is the furthest the device can see: it says the picture was
         // handed to the display, not that the display is showing it, and the sample says whether
         // what was handed over had anything but black in it.

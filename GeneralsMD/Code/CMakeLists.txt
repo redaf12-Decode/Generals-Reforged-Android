@@ -3165,6 +3165,16 @@ endif()
 add_lib_test(test_picture_rate)
 target_include_directories(test_picture_rate PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine/Include)
 
+# Common/FramePacer.cpp is the picture cap's schedule: absolute deadlines on an exact fractional grid, an
+# adaptive sleep with a bounded precision phase, missed-slot recovery, and the statistics that separate CPU
+# time, the present's block and the wait.  It knows nothing about the engine or SDL - the clock is an
+# interface - so the whole matrix runs on a virtual clock with a model of the display and no GPU: 30 and 60
+# on 60, 90 and 120 Hz, the fractional grid over 100k pictures, a missed deadline, a rate change, a resume,
+# uncapped, and a cap above the panel.
+add_lib_test(test_frame_pacing)
+target_sources(test_frame_pacing PRIVATE ${GE}/Source/Common/FramePacer.cpp)
+target_include_directories(test_frame_pacing PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/GameEngine/Include)
+
 add_lib_test(test_compression compression)
 
 # The online service's connection: the JSON line reader and writer, and a TLS loopback against a server

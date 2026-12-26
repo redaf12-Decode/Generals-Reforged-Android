@@ -52,7 +52,9 @@ public:
         /// True while SDL still has this context current (the Android surface did not go away).
         bool Current() const;
 
-        void Swap();
+        /// Swaps the window and says whether a picture was handed over: false when the surface or the
+        /// context went away under it, which is a lost frame and not a paced one.
+        bool Swap();
         void Set_VSync(bool vsync);
 
         /// The version and identity strings the graphics probe reports, cached at creation.
