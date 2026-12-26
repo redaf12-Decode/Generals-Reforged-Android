@@ -1506,6 +1506,7 @@ GameEngine/Include/Common/Errors.h
 GameEngine/Include/Common/ExecutableDirectory.h
 GameEngine/Include/Common/FileSystem.h
 GameEngine/Include/Common/FileWriteQueue.h
+GameEngine/Include/Common/FramePacer.h
 GameEngine/Include/Common/FunctionLexicon.h
 GameEngine/Include/Common/GameAudio.h
 GameEngine/Include/Common/GameCommon.h
@@ -2182,6 +2183,7 @@ GameEngine/Source/Common/DamageFX.cpp
 GameEngine/Source/Common/Dict.cpp
 GameEngine/Source/Common/DiscreteCircle.cpp
 GameEngine/Source/Common/DrawnPath.cpp
+GameEngine/Source/Common/FramePacer.cpp
 GameEngine/Source/Common/GameEngine.cpp
 GameEngine/Source/Common/GameLOD.cpp
 GameEngine/Source/Common/GameMain.cpp
@@ -4518,8 +4520,10 @@ Tests/rmg_dump.cpp
 Tests/run_android_jni_contract_test.sh
 Tests/run_android_storage_tests.sh
 Tests/run_android_vulkan_probe_tests.sh
+Tests/run_camera_limit_test.sh
 Tests/run_data_gone_check.sh
 Tests/run_frame_limit_test.sh
+Tests/run_frame_pacing_test.sh
 Tests/run_generals_smoke.sh
 Tests/run_gles_api_constants_test.sh
 Tests/run_gles_architecture_test.sh
@@ -4560,6 +4564,7 @@ Tests/run_lane_roster_check.ps1
 Tests/run_locomotor_check.sh
 Tests/run_net_check.sh
 Tests/run_online_profile_test.sh
+Tests/run_phone_options_test.sh
 Tests/run_replay_check.sh
 Tests/run_touch_hud_routing_test.sh
 Tests/run_touch_placement_test.sh
@@ -4582,6 +4587,7 @@ Tests/test_bigindex.cpp
 Tests/test_binkvideo.cpp
 Tests/test_build_jobs.sh
 Tests/test_camera_behavior.inc
+Tests/test_camera_limits.cpp
 Tests/test_ci_invariants.sh
 Tests/test_cinema.inc
 Tests/test_cinematic_camera.cpp
@@ -4629,6 +4635,7 @@ Tests/test_foliage_placement.cpp
 Tests/test_fontchars.cpp
 Tests/test_fpucontrol.cpp
 Tests/test_fracture.cpp
+Tests/test_frame_pacing.cpp
 Tests/test_game_lists.inc
 Tests/test_game_results.inc
 Tests/test_gameengine.cpp
