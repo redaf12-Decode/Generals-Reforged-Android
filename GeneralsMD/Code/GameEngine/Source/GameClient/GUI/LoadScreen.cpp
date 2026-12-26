@@ -111,6 +111,16 @@
 #include "GameNetwork/Online/OnlineUnits.h"
 #include "GameNetwork/RankPointValue.h"
 
+#if defined(ZH_PLATFORM_ANDROID)
+// AndroidMain.cpp's run-stage hook.  The launcher covers the engine's black start-up screen with a
+// skeleton and takes it down when the load screen's first picture is on the display: that picture
+// is the load bar the skeleton stood in for.  No-op off Android, where the call stays unguarded.
+extern "C" void AndroidRunStage(const char *state, const char *detail);
+#define ZH_LOADSCREEN_RUN_STAGE(state, detail) AndroidRunStage(state, detail)
+#else
+#define ZH_LOADSCREEN_RUN_STAGE(state, detail) ((void)(state), (void)(detail))
+#endif
+
 //-----------------------------------------------------------------------------
 // DEFINES ////////////////////////////////////////////////////////////////////
 //-----------------------------------------------------------------------------
@@ -179,6 +189,9 @@ static UnsignedInt s_loadLastDraw = 0;
 // set while update() draws: a model the picture itself builds (the showcase's units) passes the pumps
 // in the model code, which must not draw it again from inside
 static Bool s_loadDrawing = FALSE;
+// set once the load screen's first picture is on the display, so the launcher's skeleton is told to
+// hand off exactly once per process rather than on every load (each draw calls update())
+static Bool s_loadHandoffReported = FALSE;
 // the long step stepShare() reports into, its first and last percent
 static Int s_stepFrom = 0;
 static Int s_stepTo = 0;
@@ -245,6 +258,15 @@ void LoadScreen::update( Int percent )
 	TheDisplay->update();
 	// redraw all views, update the GUI
 	TheDisplay->draw();
+
+	// After the draw, not before: the load bar is on the display by now, so the launcher can
+	// crossfade the skeleton away onto a picture rather than onto the black surface.
+	if( !s_loadHandoffReported )
+	{
+		s_loadHandoffReported = TRUE;
+		ZH_LOADSCREEN_RUN_STAGE( "LOADING_SCREEN",
+				"the load screen's first picture is on the display" );
+	}
 
 	s_loadLastDraw = Clock_Milliseconds();
 	s_loadPercent = percent;
