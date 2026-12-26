@@ -36,6 +36,7 @@ import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.AppStorage
 import com.ports.zerohourreforged.BuildConfig
 import com.ports.zerohourreforged.CameraLimits
+import com.ports.zerohourreforged.DisplayScaling
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.GameOptionsFile
 import com.ports.zerohourreforged.GraphicsBackendValue
@@ -146,6 +147,9 @@ class LauncherHost(
 
     /** The saved render size: [DisplayResolution.AUTO] or a mode's key. */
     private var graphicsResolution by mutableStateOf(GraphicsSettings.resolution(activity))
+
+    /** How the picture fills the screen: [DisplayScaling.BARS] or [DisplayScaling.STRETCH]. */
+    private var graphicsScaling by mutableStateOf(GraphicsSettings.scaling(activity))
 
     /** The camera's zoom caps, as percentages of the game's own range ([CameraLimits]). */
     private var graphicsCameraZoomOut by mutableStateOf(GraphicsSettings.cameraZoomOut(activity))
@@ -313,6 +317,7 @@ class LauncherHost(
                     graphicsBackends = graphicsBackends,
                     graphicsBackend = graphicsBackend,
                     graphicsResolution = graphicsResolution,
+                    graphicsScaling = graphicsScaling,
                     graphicsCameraZoomOut = graphicsCameraZoomOut,
                     graphicsCameraZoomIn = graphicsCameraZoomIn,
                     graphicsResults = graphicsResults,
@@ -331,6 +336,7 @@ class LauncherHost(
                     onUpdateDismiss = updates::dismiss,
                     onGraphicsBackendChange = ::onGraphicsBackendChange,
                     onGraphicsResolutionChange = ::onGraphicsResolutionChange,
+                    onGraphicsScalingChange = ::onGraphicsScalingChange,
                     onCameraZoomOutChange = ::onCameraZoomOutChange,
                     onCameraZoomInChange = ::onCameraZoomInChange,
                     onTestGraphics = ::onTestGraphics,
@@ -487,6 +493,19 @@ class LauncherHost(
     }
 
     /**
+     * The screen fit: stored, and written into the engine's {@code Options.ini} as
+     * {@code FullscreenScaling}, which is where the renderer reads it - there is no flag for it.  The
+     * value is written even when it is unchanged, so an installation whose file predates the setting
+     * gains the line on the player's first visit, exactly as the render size does.
+     */
+    private fun onGraphicsScalingChange(value: String) {
+        val scaling = DisplayScaling.normalise(value)
+        GraphicsSettings.setScaling(activity, scaling)
+        GameOptionsFile.writeScaling(activity, scaling)
+        graphicsScaling = scaling
+    }
+
+    /**
      * The camera rows: stored for the next start, like the render size, because the engine reads both
      * before it creates its view.  No Activity callback and no restart are needed for the same reason.
      */
@@ -541,6 +560,7 @@ class LauncherHost(
     fun refreshGraphics() {
         graphicsBackend = GraphicsSettings.backend(activity)
         graphicsResolution = GraphicsSettings.resolution(activity)
+        graphicsScaling = GraphicsSettings.scaling(activity)
         graphicsCameraZoomOut = GraphicsSettings.cameraZoomOut(activity)
         graphicsCameraZoomIn = GraphicsSettings.cameraZoomIn(activity)
         graphicsResults = readGraphicsResults(activity)

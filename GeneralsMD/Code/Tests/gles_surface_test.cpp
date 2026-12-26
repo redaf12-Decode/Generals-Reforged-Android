@@ -262,12 +262,15 @@ void test_present_rectangles()
         expect_near(1.0f * topLeft.Yx + 1.0f * topLeft.Yy + topLeft.OffsetY, 1.0f,
                 "a top-left crop's top-right samples its own top-right v");
 
-        // A null destination fits the source aspect into the rotated canvas; an explicit one is in
-        // physical drawable pixels and only gets the Y flip.
+        // A null destination places the frame on the rotated canvas: the frame's own shape with black
+        // bars beside it, or the whole canvas when the player asked for the picture to fill the screen
+        // (SdlPresentScale.h).  An explicit one is in physical drawable pixels and only gets the Y flip.
         expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0, NULL),
-                0, 0, 2390, 1077, "a full frame fills the drawable, as Vulkan does");
+                477, 0, 1436, 1077, "a 4:3 frame on a 20:9 drawable keeps 4:3 with bars beside it");
+        expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0, NULL, false),
+                0, 0, 2390, 1077, "a stretched present fills the whole drawable");
         expect_rect(Gles_Present_Destination(GlesRect(0, 0, 400, 400), 800, 600, 2390, 1077, 0, NULL),
-                0, 0, 2390, 1077, "the source fills the drawable, not its own aspect");
+                477, 0, 1436, 1077, "the source fills the fitted frame, not its own aspect");
         const GlesRect explicitDestination(100, 50, 200, 150);
         expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 2390, 1077, 0,
                 &explicitDestination), 100, 877, 200, 150,
@@ -279,15 +282,17 @@ void test_present_rectangles()
         expect(Gles_Present_Destination(GlesRect(), 800, 600, 2390, 1077, 0, NULL).empty(),
                 "an empty source has no destination");
 
-        // The fitted rotated destination must agree with the rectangle transform used by the
-        // viewport, scissor and clear paths.
+        // The rotated destination must agree with the rectangle transform used by the viewport,
+        // scissor and clear paths - both when the frame fills the canvas and when it keeps its shape.
         const GlesTargetGeometry geometry = Gles_Target_Geometry(800, 600, 1077, 2390, 90);
         const GlesRect rotated = Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600,
-                1077, 2390, 90, NULL);
+                1077, 2390, 90, NULL, false);
         const GlesRect mapped = Gles_Map_Rect_To_Target(GlesRect(0, 0, 800, 600), 800, 600,
                 geometry.Placement, geometry.Width, geometry.Height, 90);
         expect_rect(rotated, mapped.X, mapped.Y, mapped.Width, mapped.Height,
-                "the rotated present destination agrees with the shared rectangle transform");
+                "the stretched rotated present agrees with the shared rectangle transform");
+        expect_rect(Gles_Present_Destination(GlesRect(0, 0, 800, 600), 800, 600, 1077, 2390, 90, NULL),
+                0, 477, 1077, 1436, "the 90-degree present keeps the frame's shape inside the drawable");
 }
 
 void test_clear_region_intersection()

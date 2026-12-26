@@ -286,9 +286,9 @@ inline void Gles_Rotated_Canvas(unsigned drawableWidth, unsigned drawableHeight,
 }
 
 /// The active target's geometry.  Width/Height are the GL target's pixel size; Placement is the
-/// logical frame inside that target, in target top-left coordinates.  It fills the target: the
-/// Vulkan path presents the back buffer at the swapchain's full size and never letterboxes, and
-/// the two backends must look the same on the same device.
+/// logical frame inside that target, in target top-left coordinates.  It fills the target, which is
+/// the direct path's own scale-down; a frame smaller than the surface is composed offscreen and
+/// placed by Gles_Present_Destination, on the same rule as the SDL_GPU present (SdlPresentFit.h).
 struct GlesTargetGeometry
 {
         unsigned Width;
@@ -409,13 +409,13 @@ inline GlesUvTransform Gles_Rotation_Uv_Rect(unsigned rotation, const GlesRect &
 }
 
 /// The physical GL destination of a present.  With an explicit D3D9 destination rectangle the
-/// rectangle is physical drawable pixels and only the Y flip applies.  Without one, the source
-/// fills the rotated canvas and the whole canvas is turned into the physical drawable: a full
-/// present, matching Vulkan's swapchain-sized back buffer rather than a letterboxed one.  An
-/// empty result means the caller has no pixels to present.
+/// rectangle is physical drawable pixels and only the Y flip applies.  Without one, the frame is
+/// placed on the rotated canvas - its own shape with bars, or the whole canvas when the player
+/// asked for the picture to fill the screen - and that placement is turned into the physical
+/// drawable.  An empty result means the caller has no pixels to present.
 inline GlesRect Gles_Present_Destination(const GlesRect &source, unsigned logicalWidth,
         unsigned logicalHeight, unsigned drawableWidth, unsigned drawableHeight, unsigned rotation,
-        const GlesRect *destination)
+        const GlesRect *destination, bool keepAspect = true)
 {
         if (source.empty() || logicalWidth == 0 || logicalHeight == 0
                 || drawableWidth == 0 || drawableHeight == 0) {
@@ -431,7 +431,11 @@ inline GlesRect Gles_Present_Destination(const GlesRect &source, unsigned logica
         if (!geometry.Known) {
                 return GlesRect();
         }
-        const GlesRect fitted(0, 0, (int)geometry.Width, (int)geometry.Height);
+        // The frame keeps its own shape on the canvas with black bars round it, unless the player
+        // asked for it to fill the surface (SdlPresentScale.h).
+        const GlesRect fitted = keepAspect
+                ? Gles_Fit_Rect(logicalWidth, logicalHeight, geometry.Width, geometry.Height)
+                : GlesRect(0, 0, (int)geometry.Width, (int)geometry.Height);
         return Gles_Rotate_Rect(fitted, rotation, (int)geometry.Width, (int)geometry.Height);
 }
 

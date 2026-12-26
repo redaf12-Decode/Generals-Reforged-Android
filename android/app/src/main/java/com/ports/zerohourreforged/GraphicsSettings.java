@@ -24,6 +24,7 @@ public final class GraphicsSettings {
     private static final String PREFERENCES = "graphics";
     private static final String KEY_BACKEND = "backend";
     private static final String KEY_RESOLUTION = "resolution";
+    private static final String KEY_SCALING = "scaling";
     private static final String KEY_RESULT_PREFIX = "result_";
     private static final String KEY_CAMERA_ZOOM_OUT = "camera_zoom_out";
     private static final String KEY_CAMERA_ZOOM_IN = "camera_zoom_in";
@@ -115,6 +116,21 @@ public final class GraphicsSettings {
     public static void setResolution(Context context, String resolution) {
         preferences(context).edit()
                 .putString(KEY_RESOLUTION, DisplayResolution.normalise(resolution))
+                .apply();
+    }
+
+    /**
+     * How the picture fills the screen when its shape is not the panel's: a [DisplayScaling] key,
+     * [DisplayScaling#BARS] (the default) or [DisplayScaling#STRETCH].
+     */
+    public static String scaling(Context context) {
+        return DisplayScaling.normalise(
+                preferences(context).getString(KEY_SCALING, DisplayScaling.BARS));
+    }
+
+    public static void setScaling(Context context, String scaling) {
+        preferences(context).edit()
+                .putString(KEY_SCALING, DisplayScaling.normalise(scaling))
                 .apply();
     }
 

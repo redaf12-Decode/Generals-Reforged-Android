@@ -2889,6 +2889,8 @@ GameEngineDevice/Include/SdlDevice/Common/SdlDisplays.h
 GameEngineDevice/Include/SdlDevice/Common/SdlGameEngine.h
 GameEngineDevice/Include/SdlDevice/Common/SdlMessageBox.h
 GameEngineDevice/Include/SdlDevice/Common/SdlPanel.h
+GameEngineDevice/Include/SdlDevice/Common/SdlPresentFit.h
+GameEngineDevice/Include/SdlDevice/Common/SdlPresentScale.h
 GameEngineDevice/Include/SdlDevice/Common/SdlSurfaceEvents.h
 GameEngineDevice/Include/SdlDevice/GameClient/AniCursor.h
 GameEngineDevice/Include/SdlDevice/GameClient/SdlInput.h

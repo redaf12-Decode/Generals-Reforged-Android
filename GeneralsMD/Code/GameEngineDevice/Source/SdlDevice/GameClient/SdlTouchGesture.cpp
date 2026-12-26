@@ -39,6 +39,8 @@
 
 #include "PreRTS.h"
 
+#include "SdlDevice/Common/SdlPresentFit.h"
+#include "SdlDevice/Common/SdlPresentScale.h"
 #include "SdlDevice/GameClient/SdlTouchGesture.h"
 
 #include "Common/GameCommon.h"
@@ -554,8 +556,12 @@ void fingerToGame( const SDL_Event &event, float &gx, float &gy )
 		gameHeight = windowHeight;
 	}
 
-	gx = event.tfinger.x * (float)gameWidth;
-	gy = event.tfinger.y * (float)gameHeight;
+	// Through the picture's own rectangle, as the pointer is: SDL's finger is against the whole
+	// window, and the present bars whatever the frame does not cover - or stretches the picture
+	// over all of it, which this same rule follows.
+	Sdl_Present_Window_To_Frame( event.tfinger.x * (float)windowWidth, event.tfinger.y * (float)windowHeight,
+		windowWidth, windowHeight, gameWidth, gameHeight,
+                Sdl_Present_Keep_Aspect(), gx, gy );
 }
 
 //-------------------------------------------------------------------------------------------------

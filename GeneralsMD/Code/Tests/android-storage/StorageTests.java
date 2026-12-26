@@ -42,6 +42,7 @@ public final class StorageTests {
         cameraLimits();
         onlineAccountFile();
         displayResolution();
+        displayScaling();
         storagePreflight();
         bigArchive();
         gameDataRequirements();
@@ -600,6 +601,52 @@ public final class StorageTests {
         check("3840x2160 is offered", DisplayResolution.width("3840x2160") == 3840
                 && DisplayResolution.height("3840x2160") == 2160, "");
         check("every mode round-trips through normalise", everyModeRoundTrips(), "");
+    }
+
+    // --- The screen fit ------------------------------------------------------------------
+    //
+    // The engine reads the same choice from Options.ini's FullscreenScaling, so the numbers here
+    // are the ones the renderer must receive - a swap would give the player the opposite picture.
+
+    private static void displayScaling() {
+        section("DisplayScaling: how the picture fills the screen");
+
+        check("black bars is the stored default", DisplayScaling.BARS.equals("bars"), "");
+        check("an unset choice is black bars", DisplayScaling.normalise(null).equals(DisplayScaling.BARS),
+                "");
+        check("an unknown choice is black bars",
+                DisplayScaling.normalise("fillEverything").equals(DisplayScaling.BARS), "");
+        check("the stretch choice survives normalise",
+                DisplayScaling.normalise(DisplayScaling.STRETCH).equals(DisplayScaling.STRETCH), "");
+        check("a spacing and the case are accepted",
+                DisplayScaling.normalise("  Stretch ").equals(DisplayScaling.STRETCH), "");
+        check("the engine's own 0 reads as stretch", DisplayScaling.normalise("0").equals(DisplayScaling.STRETCH),
+                "");
+        check("the engine's own 1 reads as black bars", DisplayScaling.normalise("1").equals(DisplayScaling.BARS),
+                "");
+        check("black bars asks the engine for 1", DisplayScaling.engineValue(DisplayScaling.BARS).equals("1"), "");
+        check("stretch asks the engine for 0", DisplayScaling.engineValue(DisplayScaling.STRETCH).equals("0"), "");
+        check("an unset choice asks the engine for 1", DisplayScaling.engineValue(null).equals("1"), "");
+        check("only the stretch choice stretches",
+                !DisplayScaling.isStretch(DisplayScaling.BARS) && DisplayScaling.isStretch(DisplayScaling.STRETCH),
+                "");
+        check("every choice round-trips through normalise", everyScalingRoundTrips(), "");
+    }
+
+    private static boolean everyScalingRoundTrips() {
+        for (String choice : new String[] {DisplayScaling.BARS, DisplayScaling.STRETCH}) {
+            final String stored = DisplayScaling.normalise(choice);
+            if (!stored.equals(choice)) {
+                return false;
+            }
+            if (DisplayScaling.isStretch(stored) != choice.equals(DisplayScaling.STRETCH)) {
+                return false;
+            }
+            if (!DisplayScaling.normalise(DisplayScaling.engineValue(stored)).equals(choice)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean everyModeRoundTrips() {

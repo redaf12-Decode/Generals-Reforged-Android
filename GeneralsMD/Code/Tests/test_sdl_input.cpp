@@ -56,6 +56,7 @@
 #include "SdlDevice/GameClient/SdlKeyTable.h"
 #include "SdlDevice/GameClient/SdlKeyboard.h"
 #include "SdlDevice/GameClient/SdlMouse.h"
+#include "SdlDevice/Common/SdlPresentScale.h"
 #include "Common/FileSystem.h"
 #include "PosixDevice/Common/PosixLocalFileSystem.h"
 
@@ -675,6 +676,9 @@ std::vector<MouseIO> mouseEvents( OpenMouse *mouse )
 
 TEST(window_points_scale_to_the_games_pixels_and_hold_to_its_screen)
 {
+	// The picture the player who never chose gets, whatever the Options.ini of the machine running
+	// this test says: the frame keeps its shape, and the bars beside it belong to no menu.
+	Sdl_Present_Set_Keep_Aspect( true );
 	Int x, y;
 	SdlInput_scaleToGame( 400.0f, 300.0f, 800, 600, 1024, 768, x, y );
 	CHECK( x == 512 && y == 384 );
@@ -689,6 +693,37 @@ TEST(window_points_scale_to_the_games_pixels_and_hold_to_its_screen)
 	CHECK( x == 0 && y == 599 );
 	SdlInput_scaleToGame( 7.5f, 3.2f, 0, 0, 0, 0, x, y );								// nothing to scale by
 	CHECK( x == 7 && y == 3 );
+	// A 4:3 game on a 20:9 phone is pillarboxed (SdlPresentFit.h), so a window point has to come in
+	// through the picture's own rectangle: it starts 480 window pixels in, and a touch in the bar
+	// beside it is the frame's left edge rather than a point 267 pixels into the frame.
+	SdlInput_scaleToGame( 1200.0f, 540.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 400 && y == 300 );
+	SdlInput_scaleToGame( 480.0f, 0.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 0 && y == 0 );
+	SdlInput_scaleToGame( 100.0f, 540.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 0 && y == 300 );
+}
+
+TEST(a_stretched_picture_fills_the_window_and_the_pointer_with_it)
+{
+	// The launcher's other choice: Options.ini says FullscreenScaling = 0, so the frame covers the
+	// panel.  The same window point is then a different game pixel - the point that was in the bar
+	// is a third of the way across the picture - and the menu under the finger is that one.
+	Sdl_Present_Set_Keep_Aspect( false );
+	Int x, y;
+	SdlInput_scaleToGame( 100.0f, 540.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 33 && y == 300 );
+	SdlInput_scaleToGame( 1200.0f, 540.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 400 && y == 300 );
+	SdlInput_scaleToGame( 2399.0f, 1079.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 799 && y == 599 );
+	// A frame that already matches the panel is the same picture either way, so the choice cannot
+	// move a click on a phone whose render size is the panel's own.
+	SdlInput_scaleToGame( 400.0f, 300.0f, 800, 600, 800, 600, x, y );
+	CHECK( x == 400 && y == 300 );
+	Sdl_Present_Set_Keep_Aspect( true );
+	SdlInput_scaleToGame( 100.0f, 540.0f, 2400, 1080, 800, 600, x, y );
+	CHECK( x == 0 && y == 300 );
 }
 
 TEST(a_fingers_position_is_not_replaced_by_sdls_own_pointer)

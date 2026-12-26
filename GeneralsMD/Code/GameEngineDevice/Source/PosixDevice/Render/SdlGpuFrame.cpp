@@ -21,6 +21,8 @@
 #include "SdlGpuFrame.h"
 #include "Common/FramePacer.h"             // the present's block, so the cap does not wait on top of VSync
 #include "SdlGpuDepthFormat.h"
+#include "SdlDevice/Common/SdlPresentFit.h"
+#include "SdlDevice/Common/SdlPresentScale.h"
 #include "SdlPresentMode.h"
 #include "sdl3shadercompile.h"
 #include "Platform/WaterFftSpectrum.h"
@@ -1320,6 +1322,16 @@ void SdlGpuFrame::Finish_Ramp_Upload(bool submitted)
 bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture * target, unsigned int width,
 	unsigned int height, unsigned int format, const uint16_t (*ramp)[256])
 {
+	// A size the launcher offers whose aspect is not the panel's (800x600 on a 20:9 phone) is
+	// shown at that aspect with black bars, unless the player asked for it to fill the screen
+	// (Options.ini's FullscreenScaling).  The menu is where a stretched frame shows first, and
+	// GLES places the frame on the same rule, so both renderers show one picture for one
+	// resolution and one choice.
+	const SdlPresentRect fit = Sdl_Present_Fit_Rect(BackWidth, BackHeight, width, height,
+			Sdl_Present_Keep_Aspect());
+	if (fit.empty()) {
+		return false;
+	}
 	if (Sdl_Gamma_Is_Identity(ramp)) {
 		SDL_GPUBlitInfo blit;
 		SDL_zero(blit);
@@ -1327,9 +1339,13 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
 		blit.source.w = BackWidth;
 		blit.source.h = BackHeight;
 		blit.destination.texture = target;
-		blit.destination.w = width;
-		blit.destination.h = height;
-		blit.load_op = SDL_GPU_LOADOP_DONT_CARE;
+		blit.destination.x = fit.X;
+		blit.destination.y = fit.Y;
+		blit.destination.w = fit.Width;
+		blit.destination.h = fit.Height;
+		// The blit writes only the fitted rectangle, so the bars round it are cleared to black.
+		blit.load_op = SDL_GPU_LOADOP_CLEAR;
+		blit.clear_color = SDL_FColor{ 0.0f, 0.0f, 0.0f, 1.0f };
 		blit.filter = SDL_GPU_FILTER_LINEAR;
 		SDL_BlitGPUTexture(commands, &blit);
 		return true;
@@ -1341,7 +1357,8 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
 	SDL_GPUColorTargetInfo colour;
 	SDL_zero(colour);
 	colour.texture = target;
-	colour.load_op = SDL_GPU_LOADOP_DONT_CARE;
+	colour.load_op = SDL_GPU_LOADOP_CLEAR;
+	colour.clear_color = SDL_FColor{ 0.0f, 0.0f, 0.0f, 1.0f };
 	colour.store_op = SDL_GPU_STOREOP_STORE;
 	SDL_GPURenderPass * pass = SDL_BeginGPURenderPass(commands, &colour, 1, NULL);
 	if (pass == NULL) {
@@ -1354,6 +1371,10 @@ bool SdlGpuFrame::Present_Into(SDL_GPUCommandBuffer * commands, SDL_GPUTexture *
 	bindings[1].texture = RampTexture;
 	bindings[1].sampler = PointSampler;
 	SDL_BindGPUFragmentSamplers(pass, 0, bindings, 2);
+	// The pass's triangle spans its viewport with the frame's UVs from 0 to 1, so a viewport on the
+	// fitted rectangle shows the frame the way the blit above does.
+	const SDL_GPUViewport viewport = { (float)fit.X, (float)fit.Y, (float)fit.Width, (float)fit.Height, 0.0f, 1.0f };
+	SDL_SetGPUViewport(pass, &viewport);
 	SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
 	SDL_EndGPURenderPass(pass);
 	return true;
@@ -1396,9 +1417,14 @@ bool SdlGpuFrame::Present(const uint16_t (*ramp)[256])
 				SwapchainLostLogged = false;
 			}
 			if (width != ShownWidth || height != ShownHeight) {
-				// What the picture is scaled to on its way out: on a Retina Mac, the window's pixels.
-				fprintf(stderr, "SdlGpuFrame: the %ux%u back buffer is shown on a %ux%u swapchain\n", BackWidth, BackHeight,
-					(unsigned)width, (unsigned)height);
+				// What the picture is scaled to on its way out: on a Retina Mac, the window's pixels,
+				// and on a phone the panel, with the frame's own aspect kept inside it unless the player
+				// asked for the picture to fill the screen.
+				const bool keepAspect = Sdl_Present_Keep_Aspect();
+				const SdlPresentRect fit = Sdl_Present_Fit_Rect(BackWidth, BackHeight, width, height, keepAspect);
+				fprintf(stderr, "SdlGpuFrame: the %ux%u back buffer is shown on a %ux%u swapchain, %s %ux%u at %u,%u\n",
+					BackWidth, BackHeight, (unsigned)width, (unsigned)height, keepAspect ? "fitted to" : "stretched over",
+					fit.Width, fit.Height, fit.X, fit.Y);
 				ShownWidth = width;
 				ShownHeight = height;
 			}

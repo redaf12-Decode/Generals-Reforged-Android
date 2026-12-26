@@ -46,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.CameraLimits
+import com.ports.zerohourreforged.DisplayScaling
 import com.ports.zerohourreforged.DisplayResolution
 import com.ports.zerohourreforged.R
 import com.ports.zerohourreforged.online.GameServer
@@ -115,12 +116,14 @@ private const val TAG = "GeneralsAndroid"
  *   default.  A single-renderer APK names one, a unified APK names both.
  * @param graphicsBackend the renderer the next launch uses, one of [graphicsBackends].
  * @param graphicsResolution the saved render size, `auto` or a `DisplayResolution` key.
+ * @param graphicsScaling how the picture fills the screen, a `DisplayScaling` key.
  * @param graphicsCameraZoomOut how far the player's zoom may reach out, as a percentage of the game's
  *   own range, and @param graphicsCameraZoomIn how close it may get.
  * @param graphicsResults the compiled backend's last test report, keyed by backend.
  * @param graphicsTesting the backend whose test is running, or null.
  * @param onGraphicsBackendChange called with the new backend; the host persists it for the next launch.
  * @param onGraphicsResolutionChange called with the new render size; the host persists it.
+ * @param onGraphicsScalingChange called with the new screen fit; the host persists it.
  * @param onCameraZoomOutChange and @param onCameraZoomInChange called with the new percentages; the
  *   host persists them and the engine reads them at the next start.
  * @param onTestGraphics called with the backend whose test button was pressed.
@@ -171,12 +174,14 @@ internal fun LauncherScreen(
     graphicsBackends: List<String> = listOf(GRAPHICS_BACKEND_VULKAN),
     graphicsBackend: String = GRAPHICS_BACKEND_VULKAN,
     graphicsResolution: String = DisplayResolution.AUTO,
+    graphicsScaling: String = DisplayScaling.BARS,
     graphicsCameraZoomOut: Int = CameraLimits.DEFAULT,
     graphicsCameraZoomIn: Int = CameraLimits.DEFAULT,
     graphicsResults: Map<String, String> = emptyMap(),
     graphicsTesting: String? = null,
     onGraphicsBackendChange: (String) -> Unit = {},
     onGraphicsResolutionChange: (String) -> Unit = {},
+    onGraphicsScalingChange: (String) -> Unit = {},
     onCameraZoomOutChange: (Int) -> Unit = {},
     onCameraZoomInChange: (Int) -> Unit = {},
     onTestGraphics: (String) -> Unit = {},
@@ -376,6 +381,8 @@ internal fun LauncherScreen(
                             onBackendChange = onGraphicsBackendChange,
                             resolution = graphicsResolution,
                             onResolutionChange = onGraphicsResolutionChange,
+                            scaling = graphicsScaling,
+                            onScalingChange = onGraphicsScalingChange,
                             cameraZoomOut = graphicsCameraZoomOut,
                             onCameraZoomOutChange = onCameraZoomOutChange,
                             cameraZoomIn = graphicsCameraZoomIn,

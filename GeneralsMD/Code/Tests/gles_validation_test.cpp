@@ -18,6 +18,7 @@
 #include "GlesState.h"
 #include "GlesTexture.h"
 #include "GlesViewport.h"
+#include "SdlDevice/Common/SdlPresentFit.h"
 
 #include "Platform/D3D9Posix.h"
 #include "PosixResources9.h"
@@ -25,6 +26,7 @@
 #include "ffvertex.h"
 
 #include <limits>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -1015,6 +1017,74 @@ static void Test_Target_Geometry()
         check(empty.empty(), "a zero-sized frame has no placement rather than a divide by zero");
 }
 
+static void Test_Present_Fit()
+{
+        // The SDL_GPU renderer's present keeps the frame's shape, as the GLES one does.  This is the
+        // reported case: 800x600 out of the launcher on a 2400x1080 phone is a 4:3 picture with bars
+        // beside it, not a 4:3 picture stretched over a 20:9 panel.
+        const SdlPresentRect tall = Sdl_Present_Fit_Rect(800, 600, 2400, 1080, true);
+        check(tall.Width == 1440 && tall.Height == 1080 && tall.X == 480 && tall.Y == 0,
+                "a 800x600 frame on a 2400x1080 panel is pillarboxed at its own 4:3");
+        const SdlPresentRect wide = Sdl_Present_Fit_Rect(1920, 1080, 2400, 1080, true);
+        check(wide.Width == 1920 && wide.Height == 1080 && wide.X == 240 && wide.Y == 0,
+                "a 16:9 frame on a 20:9 panel keeps 16:9");
+        const SdlPresentRect shorter = Sdl_Present_Fit_Rect(1920, 1200, 1920, 1080, true);
+        check(shorter.Width == 1728 && shorter.Height == 1080 && shorter.X == 96 && shorter.Y == 0,
+                "a 16:10 frame on a 1080-high panel is letterboxed by width");
+        const SdlPresentRect exact = Sdl_Present_Fit_Rect(800, 600, 800, 600, true);
+        check(exact.Width == 800 && exact.Height == 600 && exact.X == 0 && exact.Y == 0,
+                "a frame that is the target's size is shown one to one, with no bars");
+        const SdlPresentRect emptyFrame = Sdl_Present_Fit_Rect(0, 600, 2400, 1080, true);
+        const SdlPresentRect emptyTarget = Sdl_Present_Fit_Rect(800, 600, 0, 0, true);
+        check(emptyFrame.empty() && emptyTarget.empty(),
+                "an empty frame or target has no placement rather than a divide by zero");
+
+        // The launcher's other choice (Options.ini's FullscreenScaling = 0): the same frame covers
+        // the whole panel, which is the stretched picture the player asked for.
+        const SdlPresentRect stretched = Sdl_Present_Fit_Rect(800, 600, 2400, 1080, false);
+        check(stretched.X == 0 && stretched.Y == 0 && stretched.Width == 2400 && stretched.Height == 1080,
+                "with stretch asked for, an 800x600 frame covers the whole 2400x1080 panel");
+        const SdlPresentRect stretchedExact = Sdl_Present_Fit_Rect(800, 600, 800, 600, false);
+        check(stretchedExact.Width == 800 && stretchedExact.Height == 600,
+                "a frame that is already the target's size is unchanged by either choice");
+        const SdlPresentRect stretchedEmpty = Sdl_Present_Fit_Rect(0, 600, 2400, 1080, false);
+        check(stretchedEmpty.empty(), "a stretch still has no pixels for an empty frame");
+
+        // The pointer and the fingers come in through the same rectangle, or a touch on the menu
+        // would land where the picture is not.
+        float fx = 0.0f, fy = 0.0f;
+        Sdl_Present_Window_To_Frame(1200.0f, 540.0f, 2400, 1080, 800, 600, true, fx, fy);
+        check(fx == 400.0f && fy == 300.0f, "a window point lands on the frame's own pixel, bars and all");
+        Sdl_Present_Window_To_Frame(100.0f, 540.0f, 2400, 1080, 800, 600, true, fx, fy);
+        check(fx == 0.0f && fy == 300.0f, "a touch in the bar beside the frame is the frame's left edge");
+        Sdl_Present_Window_To_Frame(480.0f, 0.0f, 2400, 1080, 800, 600, true, fx, fy);
+        check(fx == 0.0f && fy == 0.0f, "the frame's top left corner is the game's origin");
+        // Stretched, the panel is the picture: the same touch is the same game pixel whether it is the
+        // point that used to be in a bar or the centre, and the menu under the finger is the one hit.
+        Sdl_Present_Window_To_Frame(100.0f, 540.0f, 2400, 1080, 800, 600, false, fx, fy);
+        check(fabsf(fx - 33.3333f) < 0.01f && fy == 300.0f,
+                "stretched, a touch in the old bar is a third of the way across the frame");
+        Sdl_Present_Window_To_Frame(1200.0f, 540.0f, 2400, 1080, 800, 600, false, fx, fy);
+        check(fx == 400.0f && fy == 300.0f, "stretched, the panel's centre is still the frame's centre");
+        Sdl_Present_Window_To_Frame(2399.0f, 1079.0f, 2400, 1080, 800, 600, false, fx, fy);
+        check(fx == 799.0f && fy == 599.0f,
+                "stretched, the panel's far corner is the frame's last pixel, as the bars rule clamps it");
+        // One rule for both renderers: the same inputs must give the same pixels, or the same
+        // launcher size would show two pictures depending on the backend the player picked.
+        const unsigned int sizes[][4] = {
+                { 800, 600, 2400, 1080 }, { 1920, 1080, 2390, 1077 }, { 1280, 1024, 2640, 1200 },
+                { 640, 480, 1080, 2400 }, { 2400, 1080, 2400, 1080 }, { 1366, 768, 1200, 2640 },
+        };
+        for (unsigned int i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+                const SdlPresentRect sdlFit = Sdl_Present_Fit_Rect(sizes[i][0], sizes[i][1],
+                        sizes[i][2], sizes[i][3], true);
+                const GlesRect glesFit = Gles_Fit_Rect(sizes[i][0], sizes[i][1], sizes[i][2], sizes[i][3]);
+                check((int)sdlFit.X == glesFit.X && (int)sdlFit.Y == glesFit.Y
+                                && (int)sdlFit.Width == glesFit.Width && (int)sdlFit.Height == glesFit.Height,
+                        "the SDL_GPU present and the GLES present fit a frame identically");
+        }
+}
+
 static void Test_Resize_And_Scissor()
 {
         GlesApi api = Make_Api();
@@ -1079,6 +1149,7 @@ int main(int argc, char **argv)
         Test_Borrowed_Depth_Retired_With_Owner();
         Test_Unsupported_Depth_Format();
         Test_Target_Geometry();
+        Test_Present_Fit();
         Test_Flat_Primitive_Order();
         Test_Resize_And_Scissor();
         Test_Background_Resume();

@@ -290,7 +290,8 @@ public:
 	bool Offscreen_Presents() const { return OffscreenPresents; }
 
 	/// Present into a texture of the caller's, of Target_Format(), instead of the window: the test's
-	/// window.  The back buffer's size must be the target's.
+	/// window.  The back buffer is fitted into it with black bars round it, as Present fits it into
+	/// the swapchain, so a target of the back buffer's own size is shown one to one.
 	bool Present_To(SDL_GPUTexture * target, unsigned int width, unsigned int height, const uint16_t (*ramp)[256]);
 
 	/// The texture's pixels, B8G8R8A8 rows top first, width * 4 bytes each.  Flushes first.

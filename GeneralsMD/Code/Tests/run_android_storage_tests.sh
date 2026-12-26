@@ -33,6 +33,7 @@ SOURCES=(
     "$SRC/CameraLimits.java"
     "$SRC/OnlineAccountFile.java"
     "$SRC/DisplayResolution.java"
+    "$SRC/DisplayScaling.java"
     "$TEST"
 )
 

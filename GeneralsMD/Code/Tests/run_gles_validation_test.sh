@@ -69,6 +69,49 @@ grep -q 'Report_Diagnostics("shutdown")' "$RENDER/GlesDevice9.cpp" || {
 }
 echo "OK diagnostic integration points are present"
 
+# A resolution the launcher offers must give one picture on either renderer.  The host test above
+# checks the placement arithmetic; these pin the SDL_GPU present, which used to stretch the frame over
+# the whole swapchain, to the same rule the GLES present uses.
+grep -qF 'Sdl_Present_Fit_Rect(BackWidth, BackHeight, width, height,' "$RENDER/SdlGpuFrame.cpp" || {
+        echo "FAIL: the SDL_GPU present does not place the frame on the surface"
+        exit 2
+}
+grep -qF 'const SDL_GPUViewport viewport = { (float)fit.X, (float)fit.Y' "$RENDER/SdlGpuFrame.cpp" || {
+        echo "FAIL: the SDL_GPU gamma present draws over the whole surface instead of the fitted rectangle"
+        exit 2
+}
+# And the picture's rectangle is the one the pointer and a finger are read through, or the menu's
+# keys at a size that is not the panel's would be tapped where the picture is not.
+grep -qF 'Sdl_Present_Window_To_Frame( windowX, windowY' "$ROOT/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlInput.cpp" || {
+        echo "FAIL: the pointer is scaled over the whole window, not through the frame's rectangle"
+        exit 2
+}
+grep -qF 'Sdl_Present_Window_To_Frame( event.tfinger.x' "$ROOT/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouchGesture.cpp" || {
+        echo "FAIL: a finger is scaled over the whole window, not through the frame's rectangle"
+        exit 2
+}
+# The launcher's Graphics page offers the player black bars or a full stretch, and the engine reads
+# that choice from Options.ini's own FullscreenScaling line.  Every present and every pointer that
+# places the picture has to ask for it, or the picture and the touch that lands on a menu disagree.
+for source in "$RENDER/SdlGpuFrame.cpp" "$RENDER/GlesDevice9.cpp" \
+        "$ROOT/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlInput.cpp" \
+        "$ROOT/GeneralsMD/Code/GameEngineDevice/Source/SdlDevice/GameClient/SdlTouchGesture.cpp"; do
+        grep -qF 'Sdl_Present_Keep_Aspect()' "$source" || {
+                echo "FAIL: $(basename "$source") does not ask how the picture fills the screen"
+                exit 2
+        }
+done
+grep -qF 'getEarlyOptionInt("FullscreenScaling", 1, 0, 1)' \
+        "$ROOT/GeneralsMD/Code/GameEngineDevice/Include/SdlDevice/Common/SdlPresentScale.h" || {
+        echo "FAIL: the present scale is not read from Options.ini's FullscreenScaling"
+        exit 2
+}
+grep -qF 'const GlesRect *destination, bool keepAspect' "$RENDER/GlesViewport.h" || {
+        echo "FAIL: the GLES rotated present does not take the same choice"
+        exit 2
+}
+echo "OK both renderers place the frame on the surface, and both take the player's choice"
+
 # A depth attachment must match its colour attachment, while the engine binds a depth surface larger
 # than the target (Set_Render_Target(surface, true) attaches the 800x600 back-buffer depth to a
 # 512x512 target).  The renderbuffer is therefore keyed by the target size, and the surface's own

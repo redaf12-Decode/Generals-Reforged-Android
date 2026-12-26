@@ -33,14 +33,16 @@ import com.ports.zerohourreforged.ui.components.SectionContainer
  * window, and both apply to the next time the game starts. Settings holds what the launcher itself
  * draws - language, appearance, the touch layers - and this page holds what the game draws with.
  *
- * <p>Four sections: the renderers this build contains, the render size, the camera's zoom range,
- * then each renderer's test. The test sits last so the setting a player came to change is not
- * pushed down by diagnostics.
+ * <p>Five sections: the renderers this build contains, the render size, how the picture fills the
+ * screen, the camera's zoom range, then each renderer's test. The test sits last so the setting a
+ * player came to change is not pushed down by diagnostics.
  *
  * @param backends the renderers this APK contains, in the build's order; the first is the default.
  * @param backend the renderer the next launch uses, one of [backends].
  * @param resolution the saved render size, [com.ports.zerohourreforged.DisplayResolution.AUTO] or a
  *   mode's key.
+ * @param scaling how the picture fills the screen, [com.ports.zerohourreforged.DisplayScaling.BARS]
+ *   or [com.ports.zerohourreforged.DisplayScaling.STRETCH].
  * @param cameraZoomOut how far the wheel and the pinch may zoom out, as a percentage of the game's
  *   own range.
  * @param cameraZoomIn how close they may zoom in, as a percentage of the game's own closest zoom.
@@ -53,6 +55,8 @@ internal fun ColumnScope.GraphicsPage(
     onBackendChange: (String) -> Unit,
     resolution: String,
     onResolutionChange: (String) -> Unit,
+    scaling: String,
+    onScalingChange: (String) -> Unit,
     cameraZoomOut: Int,
     onCameraZoomOutChange: (Int) -> Unit,
     cameraZoomIn: Int,
@@ -85,6 +89,19 @@ internal fun ColumnScope.GraphicsPage(
         ResolutionSection(
             current = resolution,
             onResolutionChange = onResolutionChange,
+        )
+    }
+
+    SectionContainer(
+        title = stringResource(R.string.graphics_scaling_title),
+        help = HelpTopic(
+            title = R.string.help_graphics_scaling_title,
+            body = R.string.help_graphics_scaling_body,
+        ),
+    ) {
+        ScalingSection(
+            current = scaling,
+            onScalingChange = onScalingChange,
         )
     }
 

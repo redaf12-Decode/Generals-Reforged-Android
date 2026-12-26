@@ -452,6 +452,15 @@
     <string name="graphics_resolution_qhd">2560 × 1440 — QHD / 1440p (16:9)</string>
     <string name="graphics_resolution_uhd">3840 × 2160 — Ultra HD / 4K (16:9)</string>
 
+    <string name="graphics_scaling_title">Screen fit</string>
+    <string name="graphics_scaling_body">How the picture fills the screen when its shape differs from the shape of the panel. Black bars keep the game image as the game drew it, with an even black border on the sides that do not match, so circles stay round. Full stretch fills the screen edge to edge, and everything looks wider than the game drew it. Applies to the menus and to the battle alike, at the next start.</string>
+    <string name="graphics_scaling_field">Screen fit</string>
+    <string name="graphics_scaling_bars">Black bars — the game shape, the whole picture (recommended)</string>
+    <string name="graphics_scaling_stretch">Full stretch — the picture fills the screen</string>
+
+    <string name="help_graphics_scaling_title">Screen fit</string>
+    <string name="help_graphics_scaling_body">The game draws its frame at the render size and the renderer puts that frame on the screen. When the two shapes differ the frame has to be placed, and there are two ways. Black bars keeps the shape of the game: the frame is drawn whole and centred, everything the game draws is visible, and the sides that do not match are black. Full stretch makes the frame cover the screen: no screen space is lost, but the frame is widened, so a circle becomes an ellipse and a square button becomes a wide one. Black bars is the default and is how the game has always looked at a size that does not match the panel, so pick full stretch only when the bars are more trouble than the shape.</string>
+
     <string name="graphics_camera_title">Camera zoom</string>
     <string name="graphics_camera_body" formatted="false">How far you may zoom out and in. 100% is the range the game uses itself, and a larger number lets the camera travel further. A map opens at its own camera height and the camera can never be pulled in below it, so a zoom-out value under 100% changes nothing. Read at the next start, like the render size.</string>
     <string name="graphics_camera_zoom_out_label">Zoom out</string>

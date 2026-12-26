@@ -17,6 +17,7 @@
 #include "PosixImageOps.h"
 #include "PosixResources9.h"
 #include "SdlConstants.h"
+#include "SdlDevice/Common/SdlPresentScale.h"
 #include "SdlDevice/Common/SdlSurfaceEvents.h"
 #include "Common/FramePacer.h"             // the present's block, reported so the cap does not wait on top of VSync
 #include "engineshader.h"
@@ -4101,7 +4102,7 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                         : GlesRect();
                 const GlesRect destination = Gles_Present_Destination(presentSource, presentWidth,
                         presentHeight, DrawableWidth, DrawableHeight, SurfaceRotation,
-                        dest != NULL ? &requestedDestination : NULL);
+                        dest != NULL ? &requestedDestination : NULL, Sdl_Present_Keep_Aspect());
                 PresentSourceRect = presentSource;
                 PresentDestinationRect = destination;
                 if (!presentSource.empty() && !destination.empty()) {
@@ -4142,10 +4143,11 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                         srcTop = std::max(0, std::min(srcTop, (int)presentHeight));
                         srcRight = std::max(0, std::min(srcRight, (int)presentWidth));
                         srcBottom = std::max(0, std::min(srcBottom, (int)presentHeight));
-                        // RAW 7.2: when no explicit dest rect is given, letterbox/pillarbox the
-                        // logical back buffer into the drawable, preserving the aspect ratio
-                        // instead of stretching.  When a dest rect is given, the engine asked for
-                        // exactly that placement.
+                        // RAW 7.2: when no explicit dest rect is given, place the logical back
+                        // buffer on the drawable the way SdlPresentFit.h does - its own aspect with
+                        // bars, or the whole drawable when the player asked for the picture to fill
+                        // the screen (SdlPresentScale.h).  When a dest rect is given, the engine
+                        // asked for exactly that placement.
                         int dstLeft, dstTop, dstRight, dstBottom;
                         if (dest != NULL) {
                                 dstLeft = dest->left;
@@ -4156,11 +4158,14 @@ RenderResult GlesDevice9::Present(const RenderRect *source, const RenderRect *de
                                 const int srcW = srcRight - srcLeft;
                                 const int srcH = srcBottom - srcTop;
                                 if (srcW > 0 && srcH > 0) {
-                                        // Scale to fit inside the drawable, centred.  Use the same
-                                        // integer rule as the direct-path target placement so a
-                                        // fallback and an FBO present cannot differ by a pixel.
-                                        const GlesRect fitted = Gles_Fit_Rect((unsigned)srcW, (unsigned)srcH,
-                                                DrawableWidth, DrawableHeight);
+                                        // Fit inside the drawable, centred, by the same integer rule
+                                        // the SDL_GPU present uses (SdlPresentFit.h) so the two
+                                        // backends cannot differ by a bar; stretched, the two
+                                        // backends both fill the surface.
+                                        const GlesRect fitted = Sdl_Present_Keep_Aspect()
+                                                ? Gles_Fit_Rect((unsigned)srcW, (unsigned)srcH,
+                                                        DrawableWidth, DrawableHeight)
+                                                : GlesRect(0, 0, (int)DrawableWidth, (int)DrawableHeight);
                                         dstLeft = fitted.X;
                                         dstTop = fitted.Y;
                                         dstRight = fitted.X + fitted.Width;

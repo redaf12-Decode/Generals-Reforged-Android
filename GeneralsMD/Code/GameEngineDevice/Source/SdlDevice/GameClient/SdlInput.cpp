@@ -22,6 +22,8 @@
 
 #include "GameClient/Display.h"
 #include "GameClient/IMEManagerPosix.h"
+#include "SdlDevice/Common/SdlPresentFit.h"
+#include "SdlDevice/Common/SdlPresentScale.h"
 #include "SdlDevice/GameClient/SdlInput.h"
 #include "SdlDevice/GameClient/SdlTouchGesture.h"
 #include "SdlDevice/GameClient/SdlKeyTable.h"
@@ -55,9 +57,17 @@ void startTextInput( Int x, Int y, Int width, Int height )
 		 platform puts its candidate list, so near enough is enough. */
 	Int windowWidth = 0, windowHeight = 0;
 	SDL_GetWindowSize( window, &windowWidth, &windowHeight );
-	const Real sx = (TheDisplay != NULL && TheDisplay->getWidth() > 0) ? (Real)windowWidth / TheDisplay->getWidth() : 1.0f;
-	const Real sy = (TheDisplay != NULL && TheDisplay->getHeight() > 0) ? (Real)windowHeight / TheDisplay->getHeight() : 1.0f;
-	SDL_Rect area = { (int)(x * sx), (int)(y * sy), (int)(width * sx), (int)(height * sy) };
+	const Int gameWidth = TheDisplay != NULL ? (Int)TheDisplay->getWidth() : 0;
+	const Int gameHeight = TheDisplay != NULL ? (Int)TheDisplay->getHeight() : 0;
+	// The same rectangle the picture and the pointer use, so the candidates sit under the field
+	// even with the bars a frame of another shape leaves on a phone.
+	const SdlPresentRect fit = Sdl_Present_Fit_Rect(
+		gameWidth > 0 ? (unsigned)gameWidth : 0u, gameHeight > 0 ? (unsigned)gameHeight : 0u,
+		windowWidth > 0 ? (unsigned)windowWidth : 0u, windowHeight > 0 ? (unsigned)windowHeight : 0u,
+		Sdl_Present_Keep_Aspect());
+	const Real sx = (gameWidth > 0 && fit.Width > 0) ? (Real)fit.Width / gameWidth : 1.0f;
+	const Real sy = (gameHeight > 0 && fit.Height > 0) ? (Real)fit.Height / gameHeight : 1.0f;
+	SDL_Rect area = { (int)(fit.X + x * sx), (int)(fit.Y + y * sy), (int)(width * sx), (int)(height * sy) };
 	SDL_SetTextInputArea( window, &area, 0 );
 	SDL_StartTextInput( window );
 }
@@ -122,18 +132,15 @@ void SdlInput_toGamePixels( Real windowX, Real windowY, Int &gameX, Int &gameY )
 void SdlInput_scaleToGame( Real windowX, Real windowY, Int windowWidth, Int windowHeight,
 	Int gameWidth, Int gameHeight, Int &gameX, Int &gameY )
 {
-	Real x = windowX, y = windowY;
-	if (windowWidth > 0 && gameWidth > 0)
-		x = windowX * gameWidth / windowWidth;
-	if (windowHeight > 0 && gameHeight > 0)
-		y = windowY * gameHeight / windowHeight;
+	// The present keeps the frame's shape and bars the rest of the window unless the player asked for
+	// the picture to fill it (SdlPresentFit.h, SdlPresentScale.h), so a window point comes in through
+	// the picture's own rectangle: on a 20:9 phone at 800x600 the picture starts a quarter of the
+	// window in, and only then does it scale to the game's pixels.
+	float x = 0.0f, y = 0.0f;
+	Sdl_Present_Window_To_Frame( windowX, windowY, windowWidth, windowHeight, gameWidth, gameHeight,
+		Sdl_Present_Keep_Aspect(), x, y );
 	gameX = (Int)floorf( x );
 	gameY = (Int)floorf( y );
-	// the screen's edge, as far as a captured drag outside the window can go
-	if (gameWidth > 0)
-		gameX = gameX < 0 ? 0 : (gameX >= gameWidth ? gameWidth - 1 : gameX);
-	if (gameHeight > 0)
-		gameY = gameY < 0 ? 0 : (gameY >= gameHeight ? gameHeight - 1 : gameY);
 }
 
 void SdlInput_resetWheel( void )

@@ -26,6 +26,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.ports.zerohourreforged.AppLanguage
 import com.ports.zerohourreforged.CameraLimits
+import com.ports.zerohourreforged.DisplayScaling
 import com.ports.zerohourreforged.GraphicsBackendValue
 import com.ports.zerohourreforged.online.GameServer
 import com.ports.zerohourreforged.online.NetworkKind
@@ -331,6 +332,8 @@ private fun LauncherGraphicsPreview() {
                     onBackendChange = {},
                     resolution = "1280x720",
                     onResolutionChange = {},
+                    scaling = DisplayScaling.BARS,
+                    onScalingChange = {},
                     cameraZoomOut = 150,
                     onCameraZoomOutChange = {},
                     cameraZoomIn = CameraLimits.DEFAULT,
